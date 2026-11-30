@@ -132,8 +132,8 @@ async function attempt(value) {
   stored.set('kanban-japanese-script-v1','hiragana');
   context.restoreJapaneseBackup(plan.japanese);
   assert.equal(stored.get('kanban-japanese-script-v1'),'katakana');
-  const core = fs.readFileSync('app/src/main/js-src/core.js','utf8');
-  assert.ok(core.includes("if (plan.dayPlan) ss.put({ key: 'comrade_day_plan_v1', value: plan.dayPlan })"),
+  const storage = fs.readFileSync('app/src/main/js-src/storage.js','utf8');
+  assert.ok(storage.includes("if (plan.dayPlan) ss.put({ key: 'comrade_day_plan_v1', value: plan.dayPlan })"),
     'import commits day plan in the same IndexedDB transaction');
   const html = fs.readFileSync('app/src/main/assets/kanban.html','utf8');
   const firstHeader = html.slice(0,html.indexOf('</header>'));

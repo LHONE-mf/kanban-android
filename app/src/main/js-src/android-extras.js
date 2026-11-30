@@ -261,7 +261,9 @@ async function registerServiceWorker() {
 async function init() {
   initTheme();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  try { db = await openDB(); }
+  try {
+    await openStorage(() => showToast('База обновлена в другой вкладке. Перезагрузите страницу.'));
+  }
   catch (e) { console.error(e); alert('Не удалось открыть базу данных: ' + e.message); return; }
 
   await loadData();

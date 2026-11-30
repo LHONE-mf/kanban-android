@@ -8,6 +8,7 @@ const gradle = read('app/build.gradle.kts');
 const manifest = read('app/src/main/AndroidManifest.xml');
 const activity = read('app/src/main/java/com/kanban/offline/MainActivity.kt');
 const core = read('app/src/main/js-src/core.js');
+const storage = read('app/src/main/js-src/storage.js');
 const japanese = read('app/src/main/assets/japanese.html');
 const transfer = read('app/src/main/js-src/data-transfer.js');
 const workflow = read('.github/workflows/android.yml');
@@ -46,16 +47,16 @@ for (const [name,value] of [
   const expected = name === 'DB_VERSION'
     ? new RegExp('const '+name+'\\s*=\\s*'+value+'\\s*;')
     : new RegExp('const '+name+'\\s*=\\s*\\x27'+value+'\\x27\\s*;');
-  assert.match(core,expected,'storage invariant '+name);
+  assert.match(storage,expected,'storage invariant '+name);
 }
-assert.match(core, /indexedDB\.open\(DB_NAME, DB_VERSION\)/);
-assert.match(core, /if \(!d\.objectStoreNames\.contains\(STORE_TASKS\)\)/);
-assert.match(core, /if \(!d\.objectStoreNames\.contains\(STORE_SETTINGS\)\)/);
-assert.match(core, /if \(!d\.objectStoreNames\.contains\(STORE_MEDIA\)\)/);
-assert.doesNotMatch(core, /indexedDB\.deleteDatabase\s*\(/);
+assert.match(storage, /indexedDB\.open\(DB_NAME, DB_VERSION\)/);
+assert.match(storage, /if \(!d\.objectStoreNames\.contains\(STORE_TASKS\)\)/);
+assert.match(storage, /if \(!d\.objectStoreNames\.contains\(STORE_SETTINGS\)\)/);
+assert.match(storage, /if \(!d\.objectStoreNames\.contains\(STORE_MEDIA\)\)/);
+assert.doesNotMatch(storage, /indexedDB\.deleteDatabase\s*\(/);
 assert.doesNotMatch(core, /localStorage\.clear\s*\(/);
 assert.match(core, /const LEGACY_KEYS\s*=\s*\['kanban_tasks_v2', 'kanban_tasks_v3', 'kanban_data_v4'\]/);
-assert.match(core, /comrade_day_plan_v1/);
+assert.match(storage, /comrade_day_plan_v1/);
 
 // Japanese progress has two different persisted stores, both must survive.
 assert.match(activity, /getSharedPreferences\("japanese_daily", MODE_PRIVATE\)/);

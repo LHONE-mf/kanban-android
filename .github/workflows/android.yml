@@ -45,6 +45,8 @@ jobs:
         run: node tests/test_android_upgrade_contract.js
       - name: Check JavaScript syntax
         run: node --check app/src/main/assets/kanban.js
+      - name: Check IndexedDB boundary and transaction
+        run: node tests/test_storage_boundary.js
       - name: Verify removal of the AI experiment
         run: node tests/test_no_ai.js
       - name: Test task priority badges in all four states

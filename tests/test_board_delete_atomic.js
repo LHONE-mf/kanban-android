@@ -5,8 +5,9 @@ const vm = require('node:vm');
 const source = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
 const uiStart = source.indexOf('let deletingBoard = false;');
 const uiEnd = source.indexOf('// ============================================================\n// UTILITIES', uiStart);
-const dbStart = source.indexOf('async function dbDeleteBoard(');
-const dbEnd = source.indexOf('async function dbGetSettings()', dbStart);
+const storage = fs.readFileSync('app/src/main/js-src/storage.js', 'utf8');
+const dbStart = storage.indexOf('async function dbDeleteBoard(');
+const dbEnd = storage.indexOf('async function dbGetSettings()', dbStart);
 assert.ok(uiStart>=0 && uiEnd>uiStart && dbStart>=0 && dbEnd>dbStart);
 const a={id:'task-a',boardId:'a',files:[{id:'shared'},{id:'unique'}]};
 const b={id:'task-b',boardId:'b',files:[{id:'shared'},{id:'only-b'}]};
@@ -60,7 +61,7 @@ function fixture({confirm=true,last=false,saving=false}={}) {
     notifyOtherTabs(){notified++;}
   };
   vm.createContext(ctx);
-  vm.runInContext(source.slice(uiStart,uiEnd)+'\n'+source.slice(dbStart,dbEnd)
+  vm.runInContext(source.slice(uiStart,uiEnd)+'\n'+storage.slice(dbStart,dbEnd)
     +'\nthis.removeBoard=deleteBoard;this.lock=()=>deletingBoard;',ctx);
   function complete(){
     const copy=Object.fromEntries(Object.entries(committed).map(([k,v])=>[k,new Map(v)]));

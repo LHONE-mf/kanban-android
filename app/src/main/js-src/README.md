@@ -3,14 +3,19 @@
 The Android WebView loads `app/src/main/assets/kanban.js` as **one** script.
 That generated file is assembled from these ordered source files:
 
-1. `app/src/main/js-src/core.js` — constants, state, database, utilities, filtering.
-2. `app/src/main/js-src/views.js` — board rendering, mind map, calendar, dashboard.
-3. `app/src/main/js-src/tasks.js` — task operations, task modal, atomic save, focus trap.
-4. `app/src/main/js-src/media-dialogs.js` — image processing, lightbox, settings, confirmations, toasts and theme.
-5. `app/src/main/js-src/data-transfer.js` — import, export and board clearing.
-6. `app/src/main/js-src/interactions.js` — drag-and-drop, event bindings and quick add.
-7. `app/src/main/js-src/daily-plan.js` — cross-board daily planning without AI.
-8. `app/src/main/js-src/android-extras.js` — timer, service worker, audio and initialization.
+1. `core.js` — board/task state, board operations, filtering and common utilities.
+2. `storage.js` — private IndexedDB connection, schema and transactions.
+3. `views.js` — board rendering, mind map, calendar, dashboard and card actions.
+4. `tasks.js` — task editor, attachment operations and atomic save.
+5. `media-dialogs.js` — images, gallery, settings, confirmations, toasts and theme.
+6. `data-transfer.js` — import, export and board clearing.
+7. `interactions.js` — drag-and-drop, event bindings and quick add.
+8. `daily-plan.js` — cross-board daily planning.
+9. `android-extras.js` — timer, service worker, audio and initialization.
+
+The storage section receives records and IDs and reports a commit or error. Startup
+supplies the version-change callback. Card shortcut handlers call
+`moveTaskToColumn` and reconcile the affected columns after commit.
 
 **Edit the source files, not the generated `kanban.js`.**
 

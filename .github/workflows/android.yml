@@ -1,6 +1,7 @@
 name: Android APK
 on:
   push:
+    branches-ignore: ['audit/**']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -144,6 +145,7 @@ jobs:
           echo "$INFO" | grep -q "versionCode='${{ github.run_number }}'"
           echo "Verified package, versionCode and persistent signing certificate."
       - uses: actions/upload-artifact@v4
+        if: ${{ github.event_name != 'pull_request' || !startsWith(github.head_ref, 'audit/') }}
         with:
           name: kanban-debug-apk
           path: app/build/outputs/apk/debug/*.apk

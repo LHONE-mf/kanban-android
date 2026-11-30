@@ -131,11 +131,25 @@ function normalizeTree(tasks) {
   }
   return fix;
 }
-async function syncKids(t) {
-  const ch = subtree(t.id).filter(d => d.columnId !== t.columnId).map(d => applyColumnChange(d, t.columnId));
-  if (!ch.length) return;
-  await dbPutTasks(ch);
-  ch.forEach(c => { const i = state.tasks.findIndex(x => x.id === c.id); if (i > -1) state.tasks[i] = c; });
+function topOrder(colId) {
+  const orders = state.tasks.filter(t => t.columnId === colId).map(t => t.order ?? 0);
+  return orders.length ? Math.min(...orders) - 1 : 0;
+}
+
+async function moveTaskToColumn(task, columnId) {
+  const tasks = state.tasks;
+  const moved = { ...applyColumnChange(task, columnId), order: topOrder(columnId) };
+  const descendants = subtree(task.id)
+    .filter(child => child.columnId !== columnId)
+    .map(child => applyColumnChange(child, columnId));
+  const updates = [moved, ...descendants];
+  await dbPutTasks(updates);
+
+  const byId = new Map(updates.map(update => [update.id, update]));
+  for (let i = 0; i < tasks.length; i++) {
+    const update = byId.get(tasks[i].id);
+    if (update) tasks[i] = update;
+  }
 }
 
 function applyActiveBoard() {

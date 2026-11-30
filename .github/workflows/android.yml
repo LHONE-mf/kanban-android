@@ -47,6 +47,8 @@ jobs:
         run: node --check app/src/main/assets/kanban.js
       - name: Check IndexedDB boundary and transaction
         run: node tests/test_storage_boundary.js
+      - name: Check atomic card shortcut moves
+        run: node tests/test_task_shortcut_move.js
       - name: Verify removal of the AI experiment
         run: node tests/test_no_ai.js
       - name: Test task priority badges in all four states

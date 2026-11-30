@@ -571,7 +571,8 @@ async function clearActiveBoard() {
     `Все ${state.tasks.length} задач текущей доски «${state.boardName}» будут удалены. Сама доска и её настройки сохранятся.`
   );
   if (!ok) return;
-  try { await dbClearActiveBoardTasks(state.activeBoardId); }
+  const tasks = state._tasksByBoard[state.activeBoardId] || [];
+  try { await dbDeleteTasks(tasks.map(task => task.id)); }
   catch (e) { showToast('Ошибка очистки: ' + e.message); return; }
   state.tasks.flatMap(t => t.files).forEach(f => scheduleMediaDelete(f.id, 0));
   state.tasks.length = 0;

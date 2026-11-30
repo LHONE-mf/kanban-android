@@ -739,9 +739,9 @@ async function getThumb(mediaId) {
 
 /* IndexedDB connection, schema and transaction boundaries. */
 const {
-  openStorage, dbGetAllTasks, dbPutTask, dbPutTasks, dbDeleteTask, dbDeleteTasks,
+  openStorage, dbGetAllTasks, dbPutTask, dbPutTasks, dbDeleteTasks,
   dbDeleteBoard, dbGetSettings, dbPutSettingsBulk, dbSaveBoardAndTasks,
-  dbClearActiveBoardTasks, dbReplaceAll, mediaPut, mediaGet, mediaDelete, mediaGetAllKeys
+  dbReplaceAll, mediaPut, mediaGet, mediaDelete, mediaGetAllKeys
 } = (() => {
   const DB_NAME = 'kanban_db_v2';
   const DB_VERSION = 1;
@@ -805,14 +805,6 @@ const {
       tx.oncomplete = () => res();
       tx.onerror = () => rej(wrapTxError(tx.error));
       tx.onabort = () => rej(wrapTxError(tx.error));
-    });
-  }
-  async function dbDeleteTask(id) {
-    return new Promise((res, rej) => {
-      const tx = db.transaction(STORE_TASKS, 'readwrite');
-      tx.objectStore(STORE_TASKS).delete(id);
-      tx.oncomplete = () => res();
-      tx.onerror = tx.onabort = () => rej(wrapTxError(tx.error));
     });
   }
   async function dbDeleteTasks(ids) {
@@ -886,16 +878,6 @@ const {
       tx.oncomplete = () => res();
       tx.onerror = () => rej(wrapTxError(tx.error));
       tx.onabort = () => rej(wrapTxError(tx.error));
-    });
-  }
-  async function dbClearActiveBoardTasks(boardId) {
-    const tasks = state._tasksByBoard[boardId] || [];
-    return new Promise((res, rej) => {
-      const tx = db.transaction(STORE_TASKS, 'readwrite');
-      const st = tx.objectStore(STORE_TASKS);
-      tasks.forEach(t => st.delete(t.id));
-      tx.oncomplete = () => res();
-      tx.onerror = tx.onabort = () => rej(wrapTxError(tx.error));
     });
   }
   async function dbReplaceAll(plan) {
@@ -974,9 +956,9 @@ const {
   }
 
   return {
-    openStorage, dbGetAllTasks, dbPutTask, dbPutTasks, dbDeleteTask, dbDeleteTasks,
+    openStorage, dbGetAllTasks, dbPutTask, dbPutTasks, dbDeleteTasks,
     dbDeleteBoard, dbGetSettings, dbPutSettingsBulk, dbSaveBoardAndTasks,
-    dbClearActiveBoardTasks, dbReplaceAll, mediaPut, mediaGet, mediaDelete, mediaGetAllKeys
+    dbReplaceAll, mediaPut, mediaGet, mediaDelete, mediaGetAllKeys
   };
 })();
 // ============================================================
@@ -3575,7 +3557,8 @@ async function clearActiveBoard() {
     `Все ${state.tasks.length} задач текущей доски «${state.boardName}» будут удалены. Сама доска и её настройки сохранятся.`
   );
   if (!ok) return;
-  try { await dbClearActiveBoardTasks(state.activeBoardId); }
+  const tasks = state._tasksByBoard[state.activeBoardId] || [];
+  try { await dbDeleteTasks(tasks.map(task => task.id)); }
   catch (e) { showToast('Ошибка очистки: ' + e.message); return; }
   state.tasks.flatMap(t => t.files).forEach(f => scheduleMediaDelete(f.id, 0));
   state.tasks.length = 0;

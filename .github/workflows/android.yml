@@ -189,10 +189,10 @@ jobs:
           script: |
             adb install app/build/outputs/apk/debug/app-debug.apk
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            result=$(adb shell am instrument -w -r com.kanban.offline.test/com.kanban.offline.KanbanStorageInstrument)
-            printf '%s\n' "$result"
-            grep -Fq 'P19 Android SQLite, voice drafts, ZIP and photo checks passed' <<< "$result"
-            grep -Fq 'INSTRUMENTATION_CODE: -1' <<< "$result"
+            adb shell am instrument -w -r com.kanban.offline.test/com.kanban.offline.KanbanStorageInstrument > "$RUNNER_TEMP/p19-instrumentation.log"
+            cat "$RUNNER_TEMP/p19-instrumentation.log"
+            grep -Fq 'P19 Android SQLite, voice drafts, ZIP and photo checks passed' "$RUNNER_TEMP/p19-instrumentation.log"
+            grep -Fq 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/p19-instrumentation.log"
       - uses: actions/upload-artifact@v4
         if: ${{ (github.event_name == 'workflow_dispatch' && inputs.upload_apk) ||
           (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'audit/')) }}

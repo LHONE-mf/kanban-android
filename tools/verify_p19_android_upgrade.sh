@@ -31,13 +31,31 @@ connect_kanban() {
     return 1
 }
 
+capture_fixture() {
+    local output="$work/fixture.log"
+    # Startup can replace the DevTools execution context while WebView attaches.
+    # Seed uses fixed record IDs and snapshot is read-only, so only those calls can retry.
+    for attempt in 1 2 3 4; do
+        if node tools/p19_android_fixture.mjs "$@" > "$output" 2>&1; then
+            cat "$output"
+            return 0
+        fi
+        cat "$output" >&2
+        if [[ $attempt == 4 ]] || ! grep -Eq 'Execution context was destroyed|WebView debugging connection closed' "$output"; then
+            return 1
+        fi
+        sleep 2
+        connect_kanban
+    done
+}
+
 "${device[@]}" install "$baseline"
 connect_kanban
-node tools/p19_android_fixture.mjs seed
-node tools/p19_android_fixture.mjs snapshot "$work/before.json"
+capture_fixture seed
+capture_fixture snapshot "$work/before.json"
 "${device[@]}" install -r "$candidate"
 connect_kanban
-node tools/p19_android_fixture.mjs snapshot "$work/after.json"
+capture_fixture snapshot "$work/after.json"
 cmp "$work/before.json" "$work/after.json"
 echo 'In-place update preserved tasks, result journal, checklist, day plan, Japanese progress, and exact media bytes.'
 node tools/p19_android_fixture.mjs smoke

@@ -20,7 +20,7 @@ function fixture({saveBusy=false,switchBusy=false,editorOpen=false,confirmDeferr
   const toasts=[],alerts=[];
   const ctx={
     state,console:{warn(){},error(){}},Date,JSON,Map,Set,Object,clearTimeout(){},
-    savingTask:saveBusy,switchingBoard:switchBusy,
+    clearingBoard:false,deletingBoard:false,savingTask:saveBusy,switchingBoard:switchBusy,
     $:s=>s==='#taskModal'?{classList:{contains:()=>open}}:null,
     showToast:message=>toasts.push(message),
     alert:message=>alerts.push(message),
@@ -33,7 +33,7 @@ function fixture({saveBusy=false,switchBusy=false,editorOpen=false,confirmDeferr
     dbReplaceAll:async()=>{writes++;if(dbFailure)throw Error('db-full');},
     undoStack:[],pendingMediaDeletes:new Map(),apStop(){},
     rebucket:(_tasks,boards,id)=>{state.boards=boards;state.activeBoardId=id;state._tasksByBoard={new:[{id:'new-task'}]};},
-    applyActiveBoard(){},thumbCache:{clear(){}},renderBoard(){},saveUIState(){},
+    applyActiveBoard(){},updateBoardSelect(){},thumbCache:{clear(){}},renderBoard(){},saveUIState(){},
     localStorage:{getItem:()=>null,setItem(){},removeItem(){}},
     nativeJapaneseCommand:async()=>null,restoreJapaneseBackup(){},
     window:{},

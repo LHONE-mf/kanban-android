@@ -4,12 +4,11 @@
 async function deleteTask(taskId) {
   const root = state.tasks.find(t => t.id === taskId);
   if (!root) return;
+  const boardId = state.activeBoardId;
   const rootBeforeRemoval = root.parentId ? taskRootForCollection(root) : null;
   const gone = [root, ...subtree(taskId)], ids = new Set(gone.map(t => t.id));
-  try { await dbDeleteTasks([...ids]); }
+  try { await removeBoardTasks(boardId, ids); }
   catch (e) { showToast('Не удалось удалить: ' + e.message); return; }
-  const kept = state.tasks.filter(t => !ids.has(t.id));
-  state.tasks.length = 0; state.tasks.push(...kept);
   const files = gone.flatMap(t => t.files);
   const undoId = pushUndo({
     mediaIds: files.map(f => f.id),
@@ -17,14 +16,15 @@ async function deleteTask(taskId) {
     restore: async () => {
       if (root.boardId && root.boardId !== state.activeBoardId) await switchBoard(root.boardId);
       files.forEach(f => cancelMediaDelete(f.id));
-      try { await dbPutTasks(gone); }
+      try { await restoreBoardTasks(boardId, gone); }
       catch (e) { showToast('Не удалось восстановить: ' + e.message); return false; }
-      (state._tasksByBoard[root.boardId] || state.tasks).push(...gone);
-      notifyOtherTabs(); renderTaskCollectionChange(root, false);
+      notifyOtherTabs();
+      if (state.activeBoardId === boardId) renderTaskCollectionChange(root, false);
       return true;
     }
   });
-  notifyOtherTabs(); renderTaskCollectionChange(root, true, rootBeforeRemoval);
+  notifyOtherTabs();
+  if (state.activeBoardId === boardId) renderTaskCollectionChange(root, true, rootBeforeRemoval);
   showToast(`Удалено: «${truncate(root.title, 40)}»${gone.length > 1 ? ` и ещё ${gone.length - 1}` : ''}`, 'Вернуть', () => restoreUndo(undoId), 5000);
 }
 
@@ -351,14 +351,11 @@ window.kanbanExternalEditResult = async function(payload) {
     if (!file) throw new Error('Вложение больше не существует');
     const blob = new Blob([bytes], { type: file.type || previous.type });
     await mediaPut(data.id, blob, previous.thumb || null, file.type || previous.type);
+    const boardId = state.activeBoardId;
     const touched = state.tasks.filter(t => (t.files || []).some(f => f.id === data.id));
-    for (const task of touched) {
-      const updated = { ...task, files: task.files.map(f =>
-        f.id === data.id ? { ...f, size: blob.size } : f) };
-      await dbPutTask(updated);
-      const idx = state.tasks.findIndex(t => t.id === task.id);
-      if (idx !== -1) state.tasks[idx] = updated;
-    }
+    if (touched.length) await updateBoardTasks(boardId, touched.map(task => ({
+      ...task, files: task.files.map(f => f.id === data.id ? { ...f, size: blob.size } : f)
+    })));
     tempFiles.filter(f => f.id === data.id).forEach(f => { f.size = blob.size; });
     renderFiles();
     notifyOtherTabs();
@@ -522,19 +519,13 @@ async function _saveTask() {
   const descendants = existing
     ? subtree(existing.id).filter(t => t.columnId !== columnId).map(t => applyColumnChange(t, columnId))
     : [];
-  try { await dbPutTasks([candidate, ...descendants]); }
+  try { await saveTaskEdit(candidate, descendants); }
   catch (e) {
     if (stored.length) await mediaDeleteUnreferenced(stored.map(x => x.id), undoMediaIds).catch(() => {});
     showToast('Не удалось сохранить: ' + e.message, null, null, 5000); return;
   }
   for (const file of newFiles) if (file._voiceDraft) forgetVoiceDraft(file._voiceDraft);
 
-  const idx = existing ? state.tasks.findIndex(t => t.id === candidate.id) : -1;
-  if (idx > -1) state.tasks[idx] = candidate; else state.tasks.push(candidate);
-  for (const child of descendants) {
-    const childIdx = state.tasks.findIndex(t => t.id === child.id);
-    if (childIdx !== -1) state.tasks[childIdx] = child;
-  }
   if (existing) existing.files.filter(f => !files.some(x => x.id === f.id)).forEach(f => scheduleMediaDelete(f.id));
   closeModal('taskModal'); notifyOtherTabs();
   if (globalThis.KanbanTaskReminders && reminderTime && reminderTime !== existing?.reminderTime) queueTaskReminders(true);
@@ -586,10 +577,13 @@ async function duplicateTask(taskId) {
     boardId: src.boardId || state.activeBoardId
   };
   delete copy.reminderTime;
-  try { await dbPutTask(copy); }
+  try { await addBoardTask(copy); }
   catch (e) { await discardCopies(); showToast('Не удалось дублировать: ' + e.message); return; }
-  state.tasks.push(copy);
-  closeModal('taskModal'); notifyOtherTabs(); renderTaskCollectionChange(copy, false);
+  notifyOtherTabs();
+  if (state.activeBoardId === copy.boardId) {
+    closeModal('taskModal');
+    renderTaskCollectionChange(copy, false);
+  }
   showToast('Задача продублирована');
 }
 

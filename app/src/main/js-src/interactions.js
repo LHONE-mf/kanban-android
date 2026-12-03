@@ -1,3 +1,122 @@
+function updateBoardSelect() {
+  const sel = $('#boardSelect');
+  if (!sel) return;
+  sel.innerHTML = state.boards.map(b =>
+    `<option value="${escapeHtml(b.id)}"${b.id === state.activeBoardId ? ' selected' : ''}>${escapeHtml(b.name)}</option>`
+  ).join('');
+}
+
+let switchingBoard = false;
+async function switchBoard(id) {
+  const select = $('#boardSelect');
+  if (switchingBoard || !getBoard(id) || id === state.activeBoardId) {
+    if (select) select.value = state.activeBoardId;
+    return false;
+  }
+  switchingBoard = true;
+  try {
+    if (importInProgress) {
+      showToast('Дождитесь завершения импорта');
+      return false;
+    }
+    if (savingTask) {
+      showToast('Дождитесь сохранения задачи');
+      return false;
+    }
+    const modal = $('#taskModal');
+    if (modal.classList.contains('open') && isModalDirty()) {
+      const discard = await confirmDialog('Сменить доску без сохранения?', 'Несохранённые изменения задачи будут потеряны.');
+      if (!discard) return false;
+    }
+    // A save may have started while the confirmation dialog was open.
+    if (importInProgress) {
+      showToast('Дождитесь завершения импорта');
+      return false;
+    }
+    if (savingTask) {
+      showToast('Дождитесь сохранения задачи');
+      return false;
+    }
+    try { await activateBoard(id); }
+    catch (e) { showToast('Не сохранилось: ' + e.message); return false; }
+    if (modal.classList.contains('open')) closeModal('taskModal');
+    updateBoardSelect();
+    renderBoard();
+    saveUIState();
+    notifyOtherTabs();
+    return true;
+  } finally {
+    switchingBoard = false;
+    if (select) select.value = state.activeBoardId;
+  }
+}
+
+async function addBoard(name) {
+  let board;
+  try { board = await createBoard(name); }
+  catch (e) { showToast('Не удалось создать доску: ' + e.message); return; }
+  await switchBoard(board.id);
+  showToast(`Доска «${board.name}» создана`);
+}
+
+let deletingBoard = false;
+async function deleteBoard(id) {
+  if (deletingBoard) return false;
+  if (state.boards.length <= 1) { showToast('Нельзя удалить единственную доску'); return false; }
+  const board = getBoard(id);
+  if (!board) return false;
+  if (clearingBoard || savingTask || switchingBoard || importInProgress || $('#taskModal').classList.contains('open')) {
+    showToast('Сначала завершите редактирование или импорт'); return false;
+  }
+  deletingBoard = true;
+  try {
+    const tasks = state._tasksByBoard[id] || [];
+    const msg = tasks.length
+      ? 'Удалить доску «' + board.name + '» вместе с ' + tasks.length + ' задачами и их вложениями? Это нельзя отменить.'
+      : 'Удалить пустую доску «' + board.name + '»? Это нельзя отменить.';
+    if (!await confirmDialog('Удалить доску', msg)) return false;
+    // A board change or task editor may have started while the dialog was open.
+    if (state.boards.length <= 1 || !getBoard(id) || state.activeBoardId !== id ||
+        clearingBoard || savingTask || switchingBoard || importInProgress || $('#taskModal').classList.contains('open')) {
+      showToast('Состояние доски изменилось. Повторите удаление.'); return false;
+    }
+    await removeBoard(id);
+    if ($('#settingsModal').classList.contains('open')) closeModal('settingsModal');
+    updateBoardSelect();
+    renderBoard();
+    saveUIState();
+    notifyOtherTabs();
+    showToast('Доска удалена');
+    return true;
+  } catch (e) {
+    showToast('Ошибка удаления: ' + e.message);
+    return false;
+  } finally {
+    deletingBoard = false;
+  }
+}
+
+function setupBroadcast() {
+  if (!broadcast) return;
+  broadcast.onmessage = () => {
+    clearTimeout(syncReloadTimer);
+    if (document.querySelector('.modal.open') || drag) {
+      syncReloadTimer = setTimeout(() => broadcast.onmessage && broadcast.onmessage({}), 1500);
+      return;
+    }
+    syncReloadTimer = setTimeout(async () => {
+      try {
+        await reloadFromDb();
+        updateBoardSelect();
+        thumbCache.clear();
+        renderBoard();
+        if (globalThis.KanbanTaskReminders) queueTaskReminders();
+      }
+      catch (e) { console.warn('[sync] reload failed', e); }
+    }, 200);
+  };
+}
+
 // ============================================================
 // DRAG & DROP
 // ============================================================
@@ -116,6 +235,7 @@ async function onPointerUp(e) {
     const touched = [sourceColumnId, card.parentElement?.dataset.columnId];
     drag = null;
     let committed = false;
+    const boardId = state.activeBoardId;
     if (list) {
       const newColId = list.dataset.columnId;
       const orderedIds = $$('.task-card', list).map(c => c.dataset.taskId);
@@ -147,22 +267,12 @@ async function onPointerUp(e) {
           }
         }
         const updates = [...changes.values()];
-        await dbPutTasks(updates);
-        // Storage is asynchronous: index the current array, not the old positions.
-        const currentTasks = state.tasks;
-        const positions = new Map();
-        for (let i = 0; i < currentTasks.length; i++) {
-          const id = currentTasks[i].id;
-          if (!positions.has(id)) positions.set(id, i);
-        }
-        for (const cand of updates) {
-          const idx = positions.get(cand.id);
-          if (idx !== undefined) currentTasks[idx] = cand;
-        }
+        await updateBoardTasks(boardId, updates);
         notifyOtherTabs();
         committed = updates.length > 0;
       } catch (err) { showToast('Не удалось сохранить порядок: ' + err.message); }
     }
+    if (state.activeBoardId !== boardId) return;
     renderMovedTaskColumns(touched, list ? [taskId] : []);
     if (committed) {
       const feedbackSent = typeof offerTaskResult === 'function' && offerTaskResult(taskId, sourceColumnId);
@@ -513,11 +623,13 @@ async function quickAddTask(text) {
     title: p.title.slice(0, 200), tags: p.tags, priority: p.priority, deadline: p.deadline,
     order: topOrder(col.id)
   });
-  try { await dbPutTask(task); }
+  try { await addBoardTask(task); }
   catch (e) { showToast('Не удалось добавить: ' + e.message); return false; }
-  state.tasks.push(task);
-  notifyOtherTabs(); renderTaskCollectionChange(task, false);
-  showToast(`Добавлено в «${state.boardName}»`);
+  notifyOtherTabs();
+  if (state.activeBoardId === task.boardId) {
+    renderTaskCollectionChange(task, false);
+    showToast(`Добавлено в «${state.boardName}»`);
+  }
   return true;
 }
 

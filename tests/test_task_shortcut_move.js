@@ -15,7 +15,7 @@ function scenario() {
     { id: 'grandchild', parentId: 'child', columnId: 'todo', order: 4 },
     { id: 'already-done', columnId: 'done', order: 3 }
   ];
-  const state = { activeBoardId: 'first', tasks, columns: [{ id: 'todo' }, { id: 'done', isDone: true }] };
+  const state = { activeBoardId: 'first', tasks, _tasksByBoard: { first: tasks }, columns: [{ id: 'todo' }, { id: 'done', isDone: true }] };
   const calls = [];
   const writes = [];
   let finish;
@@ -72,4 +72,18 @@ test('pending move is applied to its source board after switching boards', async
   assert.deepEqual(f.state.tasks, [otherTask]);
   assert.deepEqual(f.tasks.map(task => task.columnId), ['done', 'done', 'done', 'done']);
   assert.deepEqual(f.calls, ['changed']);
+});
+
+test('repeat Done action shares the in-flight task guard and can retry after abort', async () => {
+  const f = scenario();
+  const first = f.context.markTaskDone('parent');
+  await f.context.markTaskDone('parent');
+  assert.equal(f.writes.length, 1);
+  f.finish(Error('aborted'));
+  await first;
+  const retry = f.context.markTaskDone('parent');
+  assert.equal(f.writes.length, 2);
+  f.finish();
+  await retry;
+  assert.equal(f.tasks[0].columnId, 'done');
 });

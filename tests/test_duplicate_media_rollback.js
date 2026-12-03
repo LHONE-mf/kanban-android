@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
+const core = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
+const writes = core.slice(core.indexOf('function applyBoardTaskChanges('), core.indexOf('const movingTaskIds'));
 const src = fs.readFileSync('app/src/main/js-src/tasks.js', 'utf8');
 const start = src.indexOf('async function duplicateTask(');
 const end = src.indexOf('// FOCUS TRAP', start);
@@ -19,6 +21,7 @@ async function scenario(failAt, withAttachments = true) {
     results:[{id:'r',text:'Original result',createdAt:1,updatedAt:1}]
   };
   const state = {activeBoardId: 'board-a', tasks: [original]};
+  state._tasksByBoard = { 'board-a': state.tasks };
   if(withAttachments) original.files.push({id:'result-only',name:'report.pdf',type:'application/pdf',resultId:'r'});
   const stored = new Set(original.files.map(f => f.id));
   const deleted = [], saved = [], toasts = [], events = [];
@@ -47,7 +50,7 @@ async function scenario(failAt, withAttachments = true) {
     renderTaskCollectionChange: () => {}
   };
   vm.createContext(ctx);
-  vm.runInContext(src.slice(start, end) + '\nthis.duplicate = duplicateTask;', ctx);
+  vm.runInContext(writes + src.slice(start, end) + '\nthis.duplicate = duplicateTask;', ctx);
   await ctx.duplicate('task-original');
   return {state, stored, deleted, saved, toasts, events};
 }

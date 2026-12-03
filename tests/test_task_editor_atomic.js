@@ -2,6 +2,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const core = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
+const writes = core.slice(core.indexOf('function applyBoardTaskChanges('), core.indexOf('const movingTaskIds'));
 const source = fs.readFileSync('app/src/main/js-src/tasks.js', 'utf8');
 const start = source.indexOf('async function _saveTask()');
 const end = source.indexOf('\nfunction isModalDirty()', start);
@@ -11,6 +13,7 @@ const parent = { id:'p',boardId:'b',columnId:'todo',parentId:'',title:'Old',
 const child = { id:'c',boardId:'b',columnId:'todo',parentId:'p',title:'Child',
   files:[],tags:[],checklist:[],order:0,createdAt:1 };
 const state = { tasks:[parent,child],activeBoardId:'b' };
+state._tasksByBoard = { b: state.tasks };
 const fields = { taskTitle:'New',taskParent:'col:progress',taskDeadline:'',taskDesc:'',taskTags:'' };
 const result = { writes:[],closed:0,notices:[],partial:[],moved:[] };
 let failWrite = true;
@@ -27,7 +30,7 @@ const context = {
   storeFile:async f=>({id:'file1',name:f.name,type:f.type,size:f.size,resultId:f._resultId})
 };
 vm.createContext(context);
-vm.runInContext(source.slice(start,end)+'\nthis.save=_saveTask;',context);
+vm.runInContext(writes + source.slice(start,end)+'\nthis.save=_saveTask;',context);
 (async()=>{
   await context.save();
   assert.equal(result.writes.length,1);

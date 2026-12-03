@@ -2,6 +2,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const core = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
+const taskWrites = core.slice(core.indexOf('function applyBoardTaskChanges('), core.indexOf('const movingTaskIds'));
 const source = fs.readFileSync('app/src/main/js-src/interactions.js', 'utf8');
 const begin = source.indexOf('function setupDragAndDrop() {');
 const end = source.indexOf('// ============================================================\n// EVENT BINDINGS', begin);
@@ -110,7 +112,9 @@ function scenario({withDescendants = false, failWrite = false, allowScroll = fal
     renderMovedTaskColumns:(ids,refresh=[])=>partialMoves.push({ids:Array.from(ids),refresh:Array.from(refresh)}),
     showToast:msg=>{toasts.push(msg);}
   };
-  vm.runInNewContext(source.slice(begin,end),sandbox);
+  sandbox.state.activeBoardId = 'board';
+  sandbox.state._tasksByBoard = { board: sandbox.state.tasks };
+  vm.runInNewContext(taskWrites + source.slice(begin,end),sandbox);
   const down = (pointerId=1, grip=false) => sandbox.onPointerDown({
     button:0,pointerId,pointerType:'touch',clientX:110,clientY:150,cancelable:true,
     preventDefault(){downPrevented++;},
@@ -382,6 +386,7 @@ function scenario({withDescendants = false, failWrite = false, allowScroll = fal
   const replacement=[before[3],before[2],before[0]]; // child absent, other positions changed
   replacement.findIndex=()=>{throw Error('unexpected post-write findIndex');};
   s.sandbox.state.tasks=replacement;
+  s.sandbox.state._tasksByBoard.board = replacement;
   finishWrite();
   await saving;
   assert.equal(s.toasts.length,0);

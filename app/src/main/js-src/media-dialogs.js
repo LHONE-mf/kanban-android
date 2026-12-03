@@ -345,36 +345,13 @@ async function saveSettingsFromModal() {
   const board = getActiveBoard();
   if (!board) return;
 
-  const oldColumnIds = new Set(state.columns.map(c => c.id));
-  const newColumnIds = new Set(newColumns.map(c => c.id));
-  const removedIds = [...oldColumnIds].filter(id => !newColumnIds.has(id));
-  const fallbackId = newColumns[0].id;
-  const tasksToMove = [];
-  for (const t of state.tasks) {
-    if (removedIds.includes(t.columnId)) tasksToMove.push(applyColumnChange(t, fallbackId));
-  }
-
-  const prevName = board.name, prevCols = board.columns;
-  board.name = newName;
-  board.columns = newColumns;
-
+  if (switchingBoard || clearingBoard || importInProgress) return;
   try {
-    await dbSaveBoardAndTasks(state.boards, state.activeBoardId, tasksToMove);
+    await saveBoardLayout(board.id, newName, newColumns);
   } catch (e) {
-    board.name = prevName; board.columns = prevCols;
     showToast('Не удалось сохранить настройки: ' + e.message, null, null, 5000);
     return;
   }
-
-  if (tasksToMove.length) {
-    const movedMap = new Map(tasksToMove.map(t => [t.id, t]));
-    for (let i = 0; i < state.tasks.length; i++) {
-      if (movedMap.has(state.tasks[i].id)) state.tasks[i] = movedMap.get(state.tasks[i].id);
-    }
-  }
-
-  state.boardName = board.name;
-  state.columns = board.columns;
 
   closeModal('settingsModal');
   updateBoardSelect();

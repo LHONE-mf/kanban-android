@@ -705,7 +705,7 @@ function restoreJapaneseImportSnapshot(previous) {
 // Only one import may read, confirm, restore progress or replace data at a time.
 let importInProgress = false;
 function taskEditorBlocksImport() {
-  return savingTask || switchingBoard || undoStack.some(entry => entry.restoring) || $('#taskModal').classList.contains('open');
+  return clearingBoard || deletingBoard || savingTask || switchingBoard || undoStack.some(entry => entry.restoring) || $('#taskModal').classList.contains('open');
 }
 async function handleImport(file) {
   if (!file) return;
@@ -805,6 +805,7 @@ async function importSingleFile(file) {
   undoStack.length = 0; for (const t of pendingMediaDeletes.values()) clearTimeout(t); pendingMediaDeletes.clear(); apStop();
   rebucket(plan.tasks, plan.boards, plan.activeBoardId);
   applyActiveBoard();
+  updateBoardSelect();
   thumbCache.clear();
   renderBoard();
   saveUIState();
@@ -816,23 +817,32 @@ async function importSingleFile(file) {
 }
 
 // ============================================================
-// CLEAR — только активной доски
+// CLEAR — only the board addressed by the confirmation
 // ============================================================
+let clearingBoard = false;
 async function clearActiveBoard() {
+  if (clearingBoard || deletingBoard || importInProgress || savingTask) return;
   if (state.tasks.length === 0) { showToast('Доска уже пуста'); return; }
-  const ok = await confirmDialog(
-    'Очистить доску',
-    `Все ${state.tasks.length} задач текущей доски «${state.boardName}» будут удалены. Сама доска и её настройки сохранятся.`
-  );
-  if (!ok) return;
-  const tasks = state._tasksByBoard[state.activeBoardId] || [];
-  try { await dbDeleteTasks(tasks.map(task => task.id)); }
-  catch (e) { showToast('Ошибка очистки: ' + e.message); return; }
-  state.tasks.flatMap(t => t.files).forEach(f => scheduleMediaDelete(f.id, 0));
-  state.tasks.length = 0;
-  thumbCache.clear();
-  notifyOtherTabs();
-  renderBoard();
-  showToast('Доска очищена');
+  const boardId = state.activeBoardId;
+  clearingBoard = true;
+  try {
+    const ok = await confirmDialog(
+      'Очистить доску',
+      `Все ${state.tasks.length} задач текущей доски «${state.boardName}» будут удалены. Сама доска и её настройки сохранятся.`
+    );
+    if (!ok) return;
+    const mediaIds = await clearBoardTasks(boardId);
+    for (const id of mediaIds) scheduleMediaDelete(id, 0);
+    notifyOtherTabs();
+    if (state.activeBoardId === boardId) {
+      thumbCache.clear();
+      renderBoard();
+    }
+    showToast('Доска очищена');
+  } catch (e) {
+    showToast('Ошибка очистки: ' + e.message);
+  } finally {
+    clearingBoard = false;
+  }
 }
 

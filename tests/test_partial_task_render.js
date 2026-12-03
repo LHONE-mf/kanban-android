@@ -104,6 +104,6 @@ assert.ok(tasks.includes("if (existing) renderSavedTaskCard(existing, candidate)
   'existing task edit still updates only that card');
 assert.ok(tasks.includes("else renderTaskCollectionChange(candidate, false);"),
   'new task creation uses collection insertion');
-assert.ok(tasks.includes("closeModal('taskModal'); notifyOtherTabs(); renderTaskCollectionChange(copy, false);"),
+assert.match(tasks, /if \(state.activeBoardId === copy.boardId\) \{\s+closeModal\('taskModal'\);\s+renderTaskCollectionChange\(copy, false\);/,
   'duplicate-task creation delegates to targeted collection update');
 console.log('P16.1 stable card update, focus, untouched cards, and all fallback paths passed.');

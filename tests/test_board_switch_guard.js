@@ -3,8 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const core = fs.readFileSync('app/src/main/js-src/core.js','utf8');
-const start = core.indexOf('async function persistBoards(');
-const end = core.indexOf('async function addBoard(',start);
+const ui = fs.readFileSync('app/src/main/js-src/interactions.js','utf8');
+const start = ui.indexOf('let switchingBoard');
+const end = ui.indexOf('async function addBoard(',start);
+const owner = core.slice(core.indexOf('async function persistBoards('), core.indexOf('async function createBoard('));
 assert.ok(start>=0 && end>start);
 
 function fixture({dirty=false,saving=false,confirm=true,failWrite=false,deferred=false}={}) {
@@ -12,7 +14,7 @@ function fixture({dirty=false,saving=false,confirm=true,failWrite=false,deferred
   const select={value:'b'},writes=[],prompts=[],toasts=[];
   let open=true,closed=0,renders=0,notified=0,resolvePrompt;
   const ctx={
-    state,savingTask:saving,isModalDirty:()=>dirty,
+    state,importInProgress:false,savingTask:saving,isModalDirty:()=>dirty,
     $:s=>s==='#boardSelect'?select:s==='#taskModal'?{classList:{contains:()=>open}}:null,
     getBoard:id=>state.boards.find(b=>b.id===id),
     confirmDialog:(title,body)=>{
@@ -24,12 +26,12 @@ function fixture({dirty=false,saving=false,confirm=true,failWrite=false,deferred
       if(failWrite)throw Error('disk full');
     },
     closeModal:id=>{assert.equal(id,'taskModal');closed++;open=false;},
-    applyActiveBoard:()=>{select.value=state.activeBoardId;},
+    updateBoardSelect(){},applyActiveBoard:()=>{select.value=state.activeBoardId;},
     renderBoard:()=>renders++, saveUIState(){},notifyOtherTabs:()=>notified++,
     showToast:s=>toasts.push(s)
   };
   vm.createContext(ctx);
-  vm.runInContext(core.slice(start,end)+'\nthis.switch= switchBoard; this.switching=()=>switchingBoard;',ctx);
+  vm.runInContext(owner + ui.slice(start,end)+'\nthis.switch= switchBoard; this.switching=()=>switchingBoard;',ctx);
   return {ctx,state,select,writes,prompts,toasts,
     answer:v=>resolvePrompt(v),
     get open(){return open;}, get closed(){return closed;},

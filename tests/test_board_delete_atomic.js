@@ -3,8 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
-const uiStart = source.indexOf('let deletingBoard = false;');
-const uiEnd = source.indexOf('// ============================================================\n// UTILITIES', uiStart);
+const ui = fs.readFileSync('app/src/main/js-src/interactions.js', 'utf8');
+const uiStart = ui.indexOf('let deletingBoard = false;');
+const uiEnd = ui.indexOf('function setupBroadcast(', uiStart);
+const owner = source.slice(source.indexOf('async function removeBoard('), source.indexOf('async function saveBoardLayout('));
 const storage = fs.readFileSync('app/src/main/js-src/storage.js', 'utf8');
 const dbStart = storage.indexOf('async function dbDeleteBoard(');
 const dbEnd = storage.indexOf('async function dbGetSettings()', dbStart);
@@ -50,19 +52,19 @@ function fixture({confirm=true,last=false,saving=false}={}) {
   const ctx={
     state,db,Promise,Set,Error,STORE_TASKS:'tasks',STORE_SETTINGS:'settings',
     STORE_MEDIA:'media',wrapTxError:e=>e,
-    savingTask:saving,switchingBoard:false,importInProgress:false,undoMediaIds:()=>[],
+    clearingBoard:false,savingTask:saving,switchingBoard:false,importInProgress:false,undoMediaIds:()=>[],
     getBoard:id=>state.boards.find(x=>x.id===id),
     confirmDialog:async(title,msg)=>{assert.match(msg,/Это нельзя отменить/);return confirm;},
     $:id=>id==='#taskModal'?{classList:{contains:()=>false}}:
       id==='#settingsModal'?{classList:{contains:()=>settingsOpen}}:null,
     closeModal:id=>{assert.equal(id,'settingsModal');closed++;settingsOpen=false;},
     showToast:x=>toasts.push(x),
-    applyActiveBoard(){},renderBoard(){renders++;},saveUIState(){},
+    updateBoardSelect(){},applyActiveBoard(){},renderBoard(){renders++;},saveUIState(){},
     notifyOtherTabs(){notified++;}
   };
   vm.createContext(ctx);
-  vm.runInContext(source.slice(uiStart,uiEnd)+'\n'+storage.slice(dbStart,dbEnd)
-    +'\nthis.removeBoard=deleteBoard;this.lock=()=>deletingBoard;',ctx);
+  vm.runInContext(owner + ui.slice(uiStart,uiEnd)+'\n'+storage.slice(dbStart,dbEnd)
+    +'\nthis.deleteBoardUnderTest=deleteBoard;this.lock=()=>deletingBoard;',ctx);
   function complete(){
     const copy=Object.fromEntries(Object.entries(committed).map(([k,v])=>[k,new Map(v)]));
     for(const item of queued){
@@ -80,24 +82,24 @@ function fixture({confirm=true,last=false,saving=false}={}) {
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
   let f=fixture({confirm:false});
-  assert.equal(await f.ctx.removeBoard('a'),false);
+  assert.equal(await f.ctx.deleteBoardUnderTest('a'),false);
   assert.equal(f.transactions,0,'cancelled deletion performs no writes');
   assert.equal(f.committed.tasks.has('task-a'),true);
   assert.equal(f.ctx.lock(),false);
 
   f=fixture({last:true});
-  assert.equal(await f.ctx.removeBoard('a'),false,'last board cannot be deleted');
+  assert.equal(await f.ctx.deleteBoardUnderTest('a'),false,'last board cannot be deleted');
   assert.equal(f.transactions,0);
 
   f=fixture({saving:true});
-  assert.equal(await f.ctx.removeBoard('a'),false,'editing blocks deletion');
+  assert.equal(await f.ctx.deleteBoardUnderTest('a'),false,'editing blocks deletion');
   assert.equal(f.transactions,0);
 
   f=fixture();
-  const pending=f.ctx.removeBoard('a');
+  const pending=f.ctx.deleteBoardUnderTest('a');
   await tick();
   assert.equal(f.ctx.lock(),true,'block duplicate click until transaction completes');
-  assert.equal(await f.ctx.removeBoard('a'),false);
+  assert.equal(await f.ctx.deleteBoardUnderTest('a'),false);
   assert.equal(f.committed.tasks.has('task-a'),true,'no early commit');
   assert.equal(f.state.boards.length,2,'in-memory board not changed before commit');
   assert.equal(f.queued.some(x=>x.name==='media'&&x.key==='shared'),false);
@@ -117,7 +119,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal(f.notified,1);
 
   f=fixture();
-  const failed=f.ctx.removeBoard('a');
+  const failed=f.ctx.deleteBoardUnderTest('a');
   await tick();
   f.tx.error=new Error('disk full');
   f.tx.onabort();

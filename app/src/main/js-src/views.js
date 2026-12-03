@@ -522,7 +522,7 @@ async function markTaskDone(taskId) {
 }
 async function moveCardToColumn(task, columnId) {
   const boardId = state.activeBoardId;
-  try { await moveTaskToColumn(task, columnId); }
+  try { if (!await moveTaskToColumn(task, columnId)) return; }
   catch (e) { showToast('Не удалось переместить: ' + e.message); return; }
   notifyOtherTabs();
   if (state.activeBoardId !== boardId) return;
@@ -715,12 +715,15 @@ async function mmAdd(key) {
   const columnId = par ? par.columnId : key.slice(4), parentId = par ? par.id : '';
   const sib = kids(parentId, columnId);
   const t = sanitizeTask({ id: generateId(), boardId: state.activeBoardId, columnId, parentId, title, order: sib.length ? sib[sib.length - 1].order + 1 : 0 });
-  try { await dbPutTask(t); } catch (e) { showToast('Не удалось добавить: ' + e.message); return; }
-  state.tasks.push(t); mm.sel = 'task:' + t.id; notifyOtherTabs(); renderBoard();
+  try { await addBoardTask(t); } catch (e) { showToast('Не удалось добавить: ' + e.message); return; }
+  notifyOtherTabs();
+  if (state.activeBoardId !== t.boardId) return;
+  mm.sel = 'task:' + t.id; renderBoard();
 }
 async function mmAttach(id, fs) {
   const t = state.tasks.find(x => x.id === id);
   if (!t) return;
+  const boardId = state.activeBoardId;
   const added = [];
   try {
     for (const f of fs) {
@@ -730,14 +733,16 @@ async function mmAttach(id, fs) {
   } catch (e) { added.forEach(a => mediaDelete(a.id).catch(() => {})); showToast('Не удалось сохранить файл: ' + e.message); return; }
   if (!added.length) return;
   const c = { ...t, files: [...t.files, ...added], updatedAt: Date.now() };
-  try { await dbPutTask(c); } catch (e) { added.forEach(a => mediaDelete(a.id).catch(() => {})); showToast('Не удалось сохранить: ' + e.message); return; }
-  state.tasks[state.tasks.indexOf(t)] = c; notifyOtherTabs(); renderBoard();
+  try { await updateBoardTasks(boardId, [c]); } catch (e) { added.forEach(a => mediaDelete(a.id).catch(() => {})); showToast('Не удалось сохранить: ' + e.message); return; }
+  notifyOtherTabs();
+  if (state.activeBoardId === boardId) renderBoard();
   showToast(`Прикреплено файлов: ${added.length}`);
 }
 async function mmMove(id, tk) {
   const t = state.tasks.find(x => x.id === id), par = tk.startsWith('task:') ? state.tasks.find(x => x.id === tk.slice(5)) : null;
   if (!t || (tk.startsWith('task:') && !par)) return renderMindmap();
 
+  const boardId = state.activeBoardId;
   /* --- Перестановка соседних узлов (сиблинги) --- */
   if (par && t.parentId === par.parentId && t.columnId === par.columnId) {
     const sibs = kids(t.parentId, t.columnId);
@@ -754,12 +759,10 @@ async function mmMove(id, tk) {
       }
     });
     if (!changed.length) return renderMindmap();
-    const put = list => list.forEach(m => { const i = state.tasks.findIndex(x => x.id === m.id); if (i > -1) state.tasks[i] = m; });
-    try { await dbPutTasks(changed); }
+    try { await updateBoardTasks(boardId, changed); }
     catch (e) { showToast('Не удалось переместить: ' + e.message); return renderMindmap(); }
-    put(changed);
-    mm.sel = 'task:' + id;
-    notifyOtherTabs(); renderBoard();
+    notifyOtherTabs();
+    if (state.activeBoardId === boardId) { mm.sel = 'task:' + id; renderBoard(); }
     return;
   }
 
@@ -770,12 +773,14 @@ async function mmMove(id, tk) {
   const moved = [{ ...applyColumnChange(t, columnId), parentId, order: sib.length ? sib[sib.length - 1].order + 1 : 0 }];
   subtree(id).filter(d => d.columnId !== columnId).forEach(d => moved.push(applyColumnChange(d, columnId)));
   const prev = moved.map(m => state.tasks.find(x => x.id === m.id));
-  const put = list => list.forEach(m => { const i = state.tasks.findIndex(x => x.id === m.id); if (i > -1) state.tasks[i] = m; });
-  try { await dbPutTasks(moved); } catch (e) { showToast('Не удалось переместить: ' + e.message); return renderMindmap(); }
-  put(moved); mm.sel = 'task:' + id; notifyOtherTabs(); renderBoard();
+  try { await updateBoardTasks(boardId, moved); } catch (e) { showToast('Не удалось переместить: ' + e.message); return renderMindmap(); }
+  notifyOtherTabs();
+  if (state.activeBoardId !== boardId) return;
+  mm.sel = 'task:' + id; renderBoard();
   showToast(`«${truncate(t.title, 30)}» перемещён`, 'Отменить', async () => {
-    try { await dbPutTasks(prev); } catch (e) { showToast('Не удалось отменить: ' + e.message); return; }
-    put(prev); notifyOtherTabs(); renderBoard();
+    try { await updateBoardTasks(boardId, prev); } catch (e) { showToast('Не удалось отменить: ' + e.message); return; }
+    notifyOtherTabs();
+    if (state.activeBoardId === boardId) renderBoard();
   }, 5000);
 }
 function mmStartDrag() {

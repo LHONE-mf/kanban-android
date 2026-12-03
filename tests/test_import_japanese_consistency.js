@@ -45,7 +45,7 @@ function fixture({webFailure=false,nativeFailure=false,readFailure=false,dbFailu
   };
   const ctx={
     localStorage,state,window:{},Map,Set,JSON,Object,Date,
-    savingTask:false,switchingBoard:false,
+    clearingBoard:false,deletingBoard:false,savingTask:false,switchingBoard:false,
     $:selector=>selector==='#taskModal'?{classList:{contains:()=>false}}:null,
     console:{warn(){},error(){}},clearTimeout(){},alert:msg=>alerts.push(msg),
     confirmDialog:async()=>!cancel,
@@ -72,7 +72,7 @@ function fixture({webFailure=false,nativeFailure=false,readFailure=false,dbFailu
       state.boards=boards;state.activeBoardId=id;
       state._tasksByBoard={'new-board':tasks};
     },
-    applyActiveBoard(){},thumbCache:{clear(){}},
+    applyActiveBoard(){},updateBoardSelect(){},thumbCache:{clear(){}},
     renderBoard:()=>rendered++,saveUIState(){},
     showToast:msg=>toasts.push(msg)
   };

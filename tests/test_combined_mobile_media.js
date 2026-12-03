@@ -26,7 +26,7 @@ assert.ok(tasks.includes('let activeFileOpen = null;'));
 assert.ok(media.includes('const lightboxGallery = {'));
 assert.ok(native.includes('KanbanAttachmentOpener'));
 const bundle=fs.readFileSync(root+'assets/kanban.js','utf8');
-const parts=['core','views','tasks','media-dialogs','data-transfer',
+const parts=['core','storage','views','tasks','media-dialogs','data-transfer',
              'interactions','daily-plan','android-extras'];
 assert.equal(bundle,parts.map(p=>fs.readFileSync(root+'js-src/'+p+'.js','utf8')).join(''),
   'WebView bundle combines all features in the required module order');

@@ -5,8 +5,9 @@ const vm = require('node:vm');
 const source = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
 const uiStart = source.indexOf('let deletingBoard = false;');
 const uiEnd = source.indexOf('// ============================================================\n// UTILITIES', uiStart);
-const dbStart = source.indexOf('async function dbDeleteBoard(');
-const dbEnd = source.indexOf('async function dbGetSettings()', dbStart);
+const storage = fs.readFileSync('app/src/main/js-src/storage.js', 'utf8');
+const dbStart = storage.indexOf('async function dbDeleteBoard(');
+const dbEnd = storage.indexOf('async function dbGetSettings()', dbStart);
 assert.ok(uiStart>=0 && uiEnd>uiStart && dbStart>=0 && dbEnd>dbStart);
 const a={id:'task-a',boardId:'a',files:[{id:'shared'},{id:'unique'}]};
 const b={id:'task-b',boardId:'b',files:[{id:'shared'},{id:'only-b'}]};
@@ -49,7 +50,7 @@ function fixture({confirm=true,last=false,saving=false}={}) {
   const ctx={
     state,db,Promise,Set,Error,STORE_TASKS:'tasks',STORE_SETTINGS:'settings',
     STORE_MEDIA:'media',wrapTxError:e=>e,
-    savingTask:saving,switchingBoard:false,importInProgress:false,undoStack:[],
+    savingTask:saving,switchingBoard:false,importInProgress:false,undoMediaIds:()=>[],
     getBoard:id=>state.boards.find(x=>x.id===id),
     confirmDialog:async(title,msg)=>{assert.match(msg,/Это нельзя отменить/);return confirm;},
     $:id=>id==='#taskModal'?{classList:{contains:()=>false}}:
@@ -60,7 +61,7 @@ function fixture({confirm=true,last=false,saving=false}={}) {
     notifyOtherTabs(){notified++;}
   };
   vm.createContext(ctx);
-  vm.runInContext(source.slice(uiStart,uiEnd)+'\n'+source.slice(dbStart,dbEnd)
+  vm.runInContext(source.slice(uiStart,uiEnd)+'\n'+storage.slice(dbStart,dbEnd)
     +'\nthis.removeBoard=deleteBoard;this.lock=()=>deletingBoard;',ctx);
   function complete(){
     const copy=Object.fromEntries(Object.entries(committed).map(([k,v])=>[k,new Map(v)]));
@@ -132,8 +133,8 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 })().catch(e=>{console.error(e);process.exitCode=1;});
 
 (async () => {
-  const mediaStart = source.indexOf('async function mediaDeleteUnreferenced(');
-  const mediaEnd = source.indexOf('async function mediaGetAllKeys(', mediaStart);
+  const mediaStart = storage.indexOf('async function mediaDeleteUnreferenced(');
+  const mediaEnd = storage.indexOf('async function mediaGetAllKeys(', mediaStart);
   const undoStart = source.indexOf('async function restoreUndo(');
   const undoEnd = source.indexOf('// ============================================================', undoStart);
   const deleted = [];
@@ -162,10 +163,10 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
       return tx;
     } }
   };
-  vm.runInNewContext(source.slice(mediaStart, mediaEnd) + source.slice(undoStart, undoEnd), fixture);
+  vm.runInNewContext(storage.slice(mediaStart, mediaEnd) + source.slice(undoStart, undoEnd), fixture);
   const inFlight = fixture.restoreUndo('undo');
   await fixture.restoreUndo('undo'); // In-flight undo owns this action.
-  await fixture.mediaDeleteUnreferenced(['shared', 'pre-P18', 'pending-undo', 'orphan']);
+  await fixture.mediaDeleteUnreferenced(['shared', 'pre-P18', 'pending-undo', 'orphan'], () => undoStack.flatMap(entry => entry.mediaIds));
   assert.deepEqual(deleted, ['orphan']);
   restore(true);
   await inFlight;

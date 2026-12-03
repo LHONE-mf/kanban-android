@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const code = fs.readFileSync('app/src/main/js-src/core.js','utf8');
+const code = fs.readFileSync('app/src/main/js-src/storage.js','utf8');
 const wrapStart = code.indexOf('function wrapTxError(');
 const wrapEnd = code.indexOf('async function dbGetAllTasks()',wrapStart);
 const importStart = code.indexOf('async function dbReplaceAll(');

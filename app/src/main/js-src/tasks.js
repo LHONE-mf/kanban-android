@@ -498,7 +498,7 @@ async function _saveTask() {
   const stored = [];
   try { for (const f of newFiles) stored.push(await storeFile(f)); }
   catch (e) {
-    if (stored.length) await mediaDeleteUnreferenced(stored.map(x => x.id)).catch(() => {});
+    if (stored.length) await mediaDeleteUnreferenced(stored.map(x => x.id), undoMediaIds).catch(() => {});
     showToast('Не удалось сохранить файл: ' + (e.message || e)); return;
   }
   const files = [...tempFiles, ...stored];
@@ -524,7 +524,7 @@ async function _saveTask() {
     : [];
   try { await dbPutTasks([candidate, ...descendants]); }
   catch (e) {
-    if (stored.length) await mediaDeleteUnreferenced(stored.map(x => x.id)).catch(() => {});
+    if (stored.length) await mediaDeleteUnreferenced(stored.map(x => x.id), undoMediaIds).catch(() => {});
     showToast('Не удалось сохранить: ' + e.message, null, null, 5000); return;
   }
   for (const file of newFiles) if (file._voiceDraft) forgetVoiceDraft(file._voiceDraft);

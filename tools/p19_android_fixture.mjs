@@ -28,31 +28,35 @@ socket.addEventListener('message', event => {
   if (message.error || message.result.exceptionDetails) call.reject(new Error(JSON.stringify(message.error || message.result.exceptionDetails)));
   else call.resolve(message.result.result.value);
 });
-function evaluate(fn) {
+function evaluate(fn, ...args) {
   const id = ++serial;
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => { calls.delete(id); reject(new Error('WebView command timed out')); }, 90000);
     calls.set(id, { resolve, reject, timeout });
     socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: {
-      expression: '(' + fn.toString() + ')()', awaitPromise: true, returnByValue: true
+      expression: '(' + fn.toString() + ')(...' + JSON.stringify(args) + ')', awaitPromise: true, returnByValue: true
     } }));
   });
 }
 const mode = process.argv[2];
+const nativeJapanese = {
+  question_count: 7, correct_count: 5, current_question: 3, next_question: 8,
+  katakana_unlocked: false, review_queue: '2,5'
+};
 try {
   const ready = await evaluate(async () => {
     for (let attempt = 0; attempt < 120; attempt++) {
-      if (document.querySelector('#board .column')) return true;
+      if (document.querySelector('#board .column') && document.querySelector('#importFile').onchange) return true;
       await new Promise(resolve => setTimeout(resolve, 250));
     }
     return false;
   });
   assert.ok(ready, 'Comrade did not render its initial board');
   if (mode === 'seed') {
-    await evaluate(async () => {
-      const request = indexedDB.open('kanban_db_v2', 1);
-      const db = await new Promise((ok, fail) => { request.onsuccess = () => ok(request.result); request.onerror = fail; });
-      const tx = db.transaction(['tasks', 'settings', 'media'], 'readwrite');
+    await evaluate(async nativeJapanese => {
+      // The baseline sweeps orphaned blobs using its in-memory task list.
+      // Import updates that list as well as committing tasks and media together.
+      if (document.querySelector('[data-task-id="p19-root"]')) throw new Error('Fixture already imported');
       const boards = [{ id: 'p19-test-board', name: 'P19 test board', columns: [
         { id: 'todo', title: 'Todo', color: '#7a7a7a', isDone: false },
         { id: 'done', title: 'Done', color: '#339933', isDone: true }
@@ -71,50 +75,115 @@ try {
       view.setUint32(24,8000,true); view.setUint32(28,16000,true); view.setUint16(32,2,true);
       view.setUint16(34,16,true); ascii(36,'data'); view.setUint32(40,2*samples,true);
       for (let i = 0; i < samples; i++) view.setInt16(44+2*i, Math.floor(900 * Math.sin(2*Math.PI*400*i/8000)), true);
-      const audio = new Blob([wav], { type: 'audio/wav' });
+      const audio = 'data:audio/wav;base64,' + btoa(Array.from(new Uint8Array(wav), byte => String.fromCharCode(byte)).join(''));
       const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3f8AAAAASUVORK5CYII=';
-      const image = new Blob([Uint8Array.from(atob(png.split(',')[1]), char => char.charCodeAt(0))],{type: 'image/png'});
-      tx.objectStore('tasks').put({ ...common, id: 'p19-root', title: 'Upgrade fixture: parent', parentId: '',
+      const parent = { ...common, id: 'p19-root', title: 'Upgrade fixture: parent', parentId: '',
         results: [{ id: 'r-old', text: 'P19 existing result', createdAt: 1733000500000, updatedAt: 1733000500000 }],
         files: [
-          { id: 'p19-photo', name: 'old.png', type: image.type, size: image.size },
-          { id: 'p19-wav', name: 'old.wav', type: audio.type, size: audio.size, resultId: 'r-old', dur: 4, peaks: [10,50,10] }
+          { id: 'p19-photo', name: 'old.png', type: 'image/png' },
+          { id: 'p19-wav', name: 'old.wav', type: 'audio/wav', resultId: 'r-old', dur: 4, peaks: [10,50,10] }
         ], checklist: [{ id: 'c-old', text: 'P19 checklist', checked: true }]
-      });
-      tx.objectStore('tasks').put({ ...common, id: 'p19-child', title: 'Upgrade fixture: child', parentId: 'p19-root', order: 1 });
-      tx.objectStore('media').put({ full: image, type: image.type, thumb: png }, 'p19-photo');
-      tx.objectStore('media').put({ full: audio, type: audio.type, thumb: null }, 'p19-wav');
-      tx.objectStore('settings').put({ key: 'boards', value: boards });
-      tx.objectStore('settings').put({ key: 'activeBoardId', value: boards[0].id });
-      tx.objectStore('settings').put({ key: 'comrade_day_plan_v1', value: { date:'2026-11-25', ids:['p19-root'], updatedAt:1733000050000 } });
+      };
+      const child = { ...common, id: 'p19-child', title: 'Upgrade fixture: child', parentId: 'p19-root', order: 1 };
+      const archive = {
+        version: 5, boards, activeBoardId: boards[0].id, tasks: [parent, child],
+        media: {
+          'p19-photo': { data: png, type: 'image/png', thumb: png },
+          'p19-wav': { data: audio, type: 'audio/wav' }
+        },
+        dayPlan: { date: '2026-11-25', ids: ['p19-root'], updatedAt: 1733000050000 },
+        japanese: { 'kanban-japanese-hiragana-v1': JSON.stringify(['あ']) },
+        nativeJapanese
+      };
+      const importFile = document.querySelector('#importFile');
+      const files = new DataTransfer();
+      files.items.add(new File([JSON.stringify(archive)], 'p19-fixture.json', { type: 'application/json' }));
+      importFile.files = files.files;
+      importFile.dispatchEvent(new Event('change', { bubbles: true }));
+      const waitFor = async (check, message) => {
+        for (let attempt = 0; attempt < 120; attempt++) {
+          if (check()) return;
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        throw new Error(message);
+      };
+      await waitFor(() => document.querySelector('#confirmModal.open'), 'Baseline did not offer to import the v5 fixture');
+      document.querySelector('#confirmOk').click();
+      await waitFor(() => document.querySelector('[data-task-id="p19-root"]'), 'Imported card p19-root never appeared');
+
+      // Exercise the real legacy Pomodoro record, loaded at the next startup.
       const now = new Date(), pad = number => String(number).padStart(2, '0');
       const day = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
       localStorage.setItem('kanban_pomo', JSON.stringify({ mode: 'focus', left: 300, sessions: 2, running: false, day }));
-      localStorage.setItem('kanban-japanese-hiragana-v1', JSON.stringify(['あ']));
-      await new Promise((ok, fail) => { tx.oncomplete = ok; tx.onabort = fail; });
-      db.close();
-      return true;
-    });
+    }, nativeJapanese);
   } else if (mode === 'snapshot') {
     const result = await evaluate(async () => {
       const db = await new Promise((ok, fail) => {
         const req = indexedDB.open('kanban_db_v2', 1);
-        req.onsuccess = () => ok(req.result); req.onerror = fail;
+        req.onupgradeneeded = () => req.transaction.abort();
+        req.onsuccess = () => ok(req.result);
+        req.onerror = () => fail(req.error);
       });
       const tx = db.transaction(['tasks','media','settings'], 'readonly');
       const wait = request => new Promise((ok, fail) => { request.onsuccess = () => ok(request.result); request.onerror = fail; });
-      const [tasks, photo, audio, settings] = await Promise.all([
-        wait(tx.objectStore('tasks').getAll()), wait(tx.objectStore('media').get('p19-photo')),
-        wait(tx.objectStore('media').get('p19-wav')), wait(tx.objectStore('settings').getAll())
-      ]);
-      db.close();
+      const media = tx.objectStore('media');
+      const [tasks, photo, audio, mediaIds, settings] = await Promise.all([
+        wait(tx.objectStore('tasks').getAll()), wait(media.get('p19-photo')), wait(media.get('p19-wav')),
+        wait(media.getAllKeys()), wait(tx.objectStore('settings').getAll())
+      ]).finally(() => db.close());
+      const taskIds = tasks.map(task => task.id);
+      const settingKeys = ['boards', 'activeBoardId', 'comrade_day_plan_v1'];
+      const missing = [
+        ...['p19-root', 'p19-child'].filter(id => !taskIds.includes(id)),
+        ...settingKeys.filter(key => !settings.some(row => row.key === key)),
+        ...[['p19-photo', photo], ['p19-wav', audio]].filter(([, row]) => !(row?.full instanceof Blob)).map(([id]) => id)
+      ];
+      const board = document.querySelector('#boardSelect').value;
+      const rootRendered = Boolean(document.querySelector('[data-task-id="p19-root"]'));
+      if (missing.length || board !== 'p19-test-board' || !rootRendered) {
+        throw new Error('Fixture state mismatch ' + JSON.stringify({ missing, taskIds, mediaIds, board, rootRendered }));
+      }
       const checksum = async blob => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))]
         .map(byte => byte.toString(16).padStart(2, '0')).join('');
-      return { tasks, settings: settings.filter(row => ['boards','activeBoardId','comrade_day_plan_v1'].includes(row.key)),
-        photo: await checksum(photo.full), audio: await checksum(audio.full), japanese: localStorage.getItem('kanban-japanese-hiragana-v1') };
+      const japanese = localStorage.getItem('kanban-japanese-hiragana-v1');
+      const nativeJapanese = await new Promise((resolve, reject) => {
+        const id = 'p19-progress-snapshot';
+        const original = window.comradeJapaneseNativeResult;
+        const timeout = setTimeout(() => {
+          window.comradeJapaneseNativeResult = original;
+          reject(new Error('Android did not return Japanese mini-quiz progress'));
+        }, 8000);
+        window.comradeJapaneseNativeResult = raw => {
+          const event = JSON.parse(raw);
+          if (event.id !== id) { original(raw); return; }
+          clearTimeout(timeout);
+          window.comradeJapaneseNativeResult = original;
+          if (event.type === 'read') resolve(event.data);
+          else reject(new Error('Japanese mini-quiz read failed: ' + raw));
+        };
+        window.KanbanJapaneseProgress.postMessage(JSON.stringify({ id, type: 'read' }));
+      });
+      return {
+        tasks, settings: settings.filter(row => settingKeys.includes(row.key)),
+        photo: await checksum(photo.full), audio: await checksum(audio.full), japanese, nativeJapanese,
+        legacyPomo: localStorage.getItem('kanban_pomo')
+      };
     });
+    assert.deepEqual(result.tasks.map(task => task.id), ['p19-child', 'p19-root']);
+    const [child, parent] = result.tasks;
+    assert.equal(child.parentId, parent.id);
+    assert.deepEqual(parent.files.map(file => [file.id, file.resultId]), [['p19-photo', undefined], ['p19-wav', 'r-old']]);
+    assert.equal(parent.results[0]?.text, 'P19 existing result');
+    assert.deepEqual(parent.checklist, [{ id: 'c-old', text: 'P19 checklist', checked: true }]);
+    assert.deepEqual(result.settings.find(row => row.key === 'comrade_day_plan_v1').value,
+      { date: '2026-11-25', ids: ['p19-root'], updatedAt: 1733000050000 });
+    assert.deepEqual(JSON.parse(result.japanese), ['あ'], 'WebView Japanese progress');
+    assert.deepEqual(result.nativeJapanese, nativeJapanese, 'Native Japanese progress');
+    assert.equal(result.photo, '1a7e2ba21fa532bd175d3ae13bac894b651f4bd9f836c6efc660944dcc44e735');
+    assert.equal(result.audio, 'be415da009d563c7e3dcff285f0aeba4f9c18e156becf9681b72d3aaa8068ee9');
     if (process.argv[3]) await fs.writeFile(process.argv[3], JSON.stringify(result, null, 2));
-    console.log(JSON.stringify({ tasks: result.tasks.length, photo: result.photo, audio: result.audio, japanese: result.japanese }));
+    console.log(JSON.stringify({ tasks: result.tasks.map(task => task.id), photo: result.photo, audio: result.audio,
+      japanese: result.japanese, nativeJapanese: result.nativeJapanese }));
   } else if (mode === 'smoke') {
     const result = await evaluate(async () => {
       const native = ['KanbanVoice', 'KanbanMedia', 'KanbanGallery', 'KanbanPomo', 'KanbanTaskReminders'];

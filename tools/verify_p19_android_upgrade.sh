@@ -7,12 +7,24 @@ candidate=$2
 serial=${ANDROID_SERIAL:-emulator-5554}
 [[ $serial =~ ^emulator-[0-9]+$ ]]
 device=(adb -s "$serial")
+apksigner="${ANDROID_HOME:?Android SDK is required}/build-tools/36.0.0/apksigner"
+signer() {
+    "$apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p'
+}
+baseline_signer=$(signer "$baseline")
+candidate_signer=$(signer "$candidate")
+if [[ -z "$baseline_signer" || "$baseline_signer" != "$candidate_signer" ]]; then
+    echo 'Baseline and candidate signing certificates must match.' >&2
+    exit 1
+fi
+sha256sum "$baseline" "$candidate"
+echo "APK signing certificate SHA-256: $baseline_signer"
 if "${device[@]}" shell pm path com.kanban.offline | grep -q '^package:'; then
     echo 'Use a fresh emulator. Comrade is already installed.' >&2
     exit 1
 fi
 work=$(mktemp -d)
-trap '"${device[@]}" forward --remove tcp:9221 >/dev/null 2>&1 || true' EXIT
+trap '"${device[@]}" forward --remove tcp:9221 >/dev/null 2>&1 || true; rm -r -- "$work"' EXIT
 
 connect_kanban() {
     "${device[@]}" shell wm dismiss-keyguard
@@ -31,12 +43,12 @@ connect_kanban() {
     return 1
 }
 
-capture_fixture() {
+snapshot() {
     local output="$work/fixture.log"
     # Startup can replace the DevTools execution context while WebView attaches.
-    # Seed uses fixed record IDs and snapshot is read-only, so only those calls can retry.
+    # Repeat only the read-only snapshot, never the import.
     for attempt in 1 2 3 4; do
-        if node tools/p19_android_fixture.mjs "$@" > "$output" 2>&1; then
+        if node tools/p19_android_fixture.mjs snapshot "$1" > "$output" 2>&1; then
             cat "$output"
             return 0
         fi
@@ -51,19 +63,15 @@ capture_fixture() {
 
 "${device[@]}" install "$baseline"
 connect_kanban
-capture_fixture seed
-capture_fixture snapshot "$work/seeded.json"
-# The seed writes localStorage synchronously from JS, but WebView may persist
-# it asynchronously. Prove the old APK can recover the fixture after a process
-# restart before attributing any missing value to the APK update.
-node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); require("assert/strict").deepEqual(JSON.parse(s.japanese), ["あ"]);' "$work/seeded.json"
+node tools/p19_android_fixture.mjs seed
+snapshot "$work/seeded.json"
+# Give the backgrounded WebView time to persist localStorage and let the old
+# startup sweep run. Restart and compare the fixture before attempting upgrade.
 "${device[@]}" shell input keyevent KEYCODE_HOME
-# Give the backgrounded WebView an opportunity to complete pending disk writes.
-# The strict snapshot comparison below, not the delay, is the persistence gate.
 sleep 10
 "${device[@]}" shell am force-stop com.kanban.offline
 connect_kanban
-capture_fixture snapshot "$work/before.json"
+snapshot "$work/before.json"
 if ! cmp "$work/seeded.json" "$work/before.json"; then
     echo 'Baseline APK did not preserve the seeded fixture across restart; update not attempted.' >&2
     exit 1
@@ -71,7 +79,13 @@ fi
 echo 'Baseline fixture verified across process restart before update.'
 "${device[@]}" install -r "$candidate"
 connect_kanban
-capture_fixture snapshot "$work/after.json"
+snapshot "$work/after.json"
 cmp "$work/before.json" "$work/after.json"
-echo 'In-place update preserved tasks, result journal, checklist, day plan, Japanese progress, and exact media bytes.'
 node tools/p19_android_fixture.mjs smoke
+"${device[@]}" shell input keyevent KEYCODE_HOME
+"${device[@]}" shell am force-stop com.kanban.offline
+connect_kanban
+snapshot "$work/restarted.json"
+cmp "$work/before.json" "$work/restarted.json"
+node tools/p19_android_fixture.mjs smoke
+echo 'In-place update and candidate restart preserved tasks, result journal, checklist, day plan, web and native Japanese progress, and exact media bytes.'

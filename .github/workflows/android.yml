@@ -20,6 +20,7 @@ jobs:
   build:
     permissions:
       contents: write
+      actions: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -171,12 +172,21 @@ jobs:
         env:
           KANBAN_DEBUG_KEYSTORE_PATH: ${{ github.workspace }}/.github/keys/kanban-debug.keystore
         run: gradle :app:assembleDebugAndroidTest --no-daemon
+      - name: Fetch the signed phase 2 baseline APK
+        if: github.event_name == 'pull_request' && github.head_ref == 'audit/phase2-p19'
+        uses: actions/download-artifact@v4
+        with:
+          name: kanban-debug-apk
+          path: p19-upgrade-base
+          github-token: ${{ github.token }}
+          # Android APK run for main at a31451e2483aa83223f51cc7531e77056469eef7.
+          run-id: 46048397158
       - name: Enable the P19 test emulator
         if: github.event_name == 'pull_request' && github.head_ref == 'audit/phase2-p19'
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-      - name: Run P19 storage and media instrumentation
+      - name: Check P19 in-place upgrade and storage instrumentation
         if: github.event_name == 'pull_request' && github.head_ref == 'audit/phase2-p19'
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -187,7 +197,7 @@ jobs:
           disk-size: 2048M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
           script: |
-            adb install app/build/outputs/apk/debug/app-debug.apk
+            bash tools/verify_p19_android_upgrade.sh p19-upgrade-base/app-debug.apk app/build/outputs/apk/debug/app-debug.apk
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             adb shell am instrument -w -r com.kanban.offline.test/com.kanban.offline.KanbanStorageInstrument > "$RUNNER_TEMP/p19-instrumentation.log"
             cat "$RUNNER_TEMP/p19-instrumentation.log"

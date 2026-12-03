@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const useBoardTaskLists = require('./board-task-lists');
 const { test } = require('node:test');
 
 const core = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
@@ -15,7 +16,7 @@ function scenario() {
     { id: 'grandchild', parentId: 'child', columnId: 'todo', order: 4 },
     { id: 'already-done', columnId: 'done', order: 3 }
   ];
-  const state = { activeBoardId: 'first', tasks, _tasksByBoard: { first: tasks }, columns: [{ id: 'todo' }, { id: 'done', isDone: true }] };
+  const state = { activeBoardId: 'first', tasks, columns: [{ id: 'todo' }, { id: 'done', isDone: true }] };
   const calls = [];
   const writes = [];
   let finish;
@@ -34,12 +35,16 @@ function scenario() {
     offerTaskResult: (id, oldColumn) => calls.push(['result', id, oldColumn]),
     showToast: text => calls.push(text)
   });
+  const { tasksOnBoard, publish } = useBoardTaskLists(context, { first: tasks });
   vm.runInContext(model + actions, context);
-  return { context, state, tasks, calls, writes, finish: error => finish(error) };
+  return { context, state, get tasks() { return tasksOnBoard('first'); }, publish, calls, writes, finish: error => finish(error) };
 }
 
 test('keyboard move publishes the entire subtree only after one commit', async () => {
   const f = scenario();
+  const before = f.tasks;
+  assert.ok(Object.isFrozen(before), 'membership is read-only for callers');
+  assert.equal(f.tasks, before, 'reads reuse the current snapshot');
   const result = f.context.moveCardToAdjacentColumn('parent', 1);
   assert.deepEqual(f.writes.map(batch => Array.from(batch, task => task.id)), [['parent', 'child', 'grandchild']]);
   assert.deepEqual(f.tasks.map(task => task.columnId), ['todo', 'todo', 'todo', 'done']);
@@ -66,7 +71,7 @@ test('pending move is applied to its source board after switching boards', async
   const result = f.context.markTaskDone('parent');
   const otherTask = { id: 'other', columnId: 'todo', order: 0 };
   f.state.activeBoardId = 'second';
-  f.state.tasks = [otherTask];
+  f.publish({ first: f.tasks, second: [otherTask] });
   f.finish();
   await result;
   assert.deepEqual(f.state.tasks, [otherTask]);

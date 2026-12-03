@@ -4,7 +4,7 @@
 // Preserve existing daily-plan records across application upgrades.
 const COMRADE_DAY_KEY = 'comrade_day_plan_v1';
 const dayPlanEl = id => document.getElementById(id);
-const dayPlanTasks = () => Object.values(state._tasksByBoard).flat();
+const dayPlanTasks = () => allBoardTasks();
 function dayPlanNotice(message) {
   const item=document.createElement('div');
   item.className='day-plan-notice';

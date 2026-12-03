@@ -45,7 +45,7 @@ const sandbox={
   state,
   PRIORITY_ORDER:{high:3,medium:2,low:1,none:0},
   todayISO:()=> '2026-11-19',
-  comradeTasks:()=>Object.values(state._tasksByBoard).flat(),
+  allBoardTasks:()=>Object.values(state._tasksByBoard).flat(),
   dbPutSettingsBulk:async rows=>{writes.push(rows);},
   console
 };

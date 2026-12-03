@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { test } = require('node:test');
 const vm = require('node:vm');
+const useBoardTaskLists = require('./board-task-lists');
 
 const source = fs.readFileSync('app/src/main/js-src/data-transfer.js', 'utf8');
 const core = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
@@ -16,7 +17,7 @@ function fixture() {
   const boards = { a: [card], b: [otherCard] };
   const writes = [], cleanup = [];
   let confirm, finish, renders = 0;
-  const state = { activeBoardId: 'a', boardName: 'Alpha', tasks: boards.a, _tasksByBoard: boards };
+  const state = { activeBoardId: 'a', boardName: 'Alpha', tasks: boards.a };
   const sandbox = vm.createContext({
     state, importInProgress: false, deletingBoard: false, savingTask: false,
     thumbCache: new Map(), showToast() {}, notifyOtherTabs() {},
@@ -29,13 +30,13 @@ function fixture() {
     scheduleMediaDelete: id => cleanup.push(id),
   });
   const owner = ownerStart < 0 ? '' : core.slice(ownerStart, ownerEnd);
+  const { tasksOnBoard } = useBoardTaskLists(sandbox, boards);
   vm.runInContext(owner + source.slice(clearStart, clearEnd), sandbox);
   return {
-    boards, cleanup, writes, sandbox, state,
+    get boards() { return { a: tasksOnBoard('a'), b: tasksOnBoard('b') }; }, cleanup, writes, sandbox, state,
     switchBoard() {
       state.activeBoardId = 'b';
       state.boardName = 'Beta';
-      state.tasks = boards.b;
     },
     confirm: value => confirm(value),
     commit: () => finish.resolve(),
@@ -54,7 +55,7 @@ test('clear remains bound to the board named in the confirmation', async () => {
   f.commit();
   await clearing;
 
-  assert.deepEqual(f.boards.a, []);
+  assert.equal(f.boards.a.length, 0);
   assert.deepEqual(f.boards.b, [otherCard]);
   assert.deepEqual(f.cleanup, ['shared', 'unique']);
   assert.equal(f.renders, 0);
@@ -86,7 +87,7 @@ test('switching during the transaction updates only the source board', async () 
   f.switchBoard();
   f.commit();
   await clearing;
-  assert.deepEqual(f.boards.a, []);
+  assert.equal(f.boards.a.length, 0);
   assert.deepEqual(f.boards.b, [otherCard]);
   assert.equal(f.renders, 0);
 });

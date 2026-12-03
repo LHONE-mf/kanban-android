@@ -22,6 +22,7 @@ const env = {
   savingTask: false, importInProgress: false, drag: null, switchingBoard: false, editingTaskId: 'draft',
   $: () => ({ classList: { contains: () => taskModalOpen } }),
   tryCloseTaskModal: async () => { if (discard) taskModalOpen = false; },
+  tasksOnBoard: id => state._tasksByBoard[id] || [],
   switchBoard: async id => { state.activeBoardId = id; state.tasks = state._tasksByBoard[id]; taskModalOpen = false; return true; },
   switchView: () => {}, openTaskModal: id => opens.push(id), showToast: text => messages.push(text)
 };

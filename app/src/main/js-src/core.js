@@ -35,8 +35,7 @@ let state = {
   activeBoardId: '',
   boardName: '',
   columns: [],
-  tasks: [],
-  _tasksByBoard: {}
+  get tasks() { return tasksOnBoard(this.activeBoardId); }
 };
 
 let currentView = 'kanban';
@@ -70,9 +69,6 @@ let lightboxToken = 0;
 const thumbCache = new Map();
 const objectURLs = new Set();
 const pendingMediaDeletes = new Map();
-
-let broadcast = null;
-try { broadcast = new BroadcastChannel('kanban_sync'); } catch (_) {}
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -136,40 +132,29 @@ function topOrder(colId) {
   return orders.length ? Math.min(...orders) - 1 : 0;
 }
 
-function applyBoardTaskChanges(boardId, updates) {
-  const tasks = state._tasksByBoard[boardId];
-  if (!tasks) return;
-  const byId = new Map(updates.map(update => [update.id, update]));
-  for (let i = 0; i < tasks.length && byId.size; i++) {
-    const update = byId.get(tasks[i].id);
-    if (update) {
-      tasks[i] = update;
-      byId.delete(update.id);
-    }
-  }
+function allBoardTasks() {
+  return state.boards.flatMap(board => tasksOnBoard(board.id));
 }
 
 async function addBoardTask(task) {
   await dbPutTask(task);
-  state._tasksByBoard[task.boardId]?.push(task);
+  appendCommittedBoardTasks(task.boardId, [task]);
 }
 
 async function restoreBoardTasks(boardId, tasks) {
   await dbPutTasks(tasks);
-  state._tasksByBoard[boardId]?.push(...tasks);
+  appendCommittedBoardTasks(boardId, tasks);
 }
 
 async function saveTaskEdit(candidate, descendants) {
   const updates = [candidate, ...descendants];
   await dbPutTasks(updates);
-  applyBoardTaskChanges(candidate.boardId, updates);
-  const tasks = state._tasksByBoard[candidate.boardId];
-  if (tasks && !tasks.some(task => task.id === candidate.id)) tasks.push(candidate);
+  updateCommittedBoardTasks(candidate.boardId, updates, candidate);
 }
 
 async function updateBoardTasks(boardId, updates) {
   await dbPutTasks(updates);
-  applyBoardTaskChanges(boardId, updates);
+  updateCommittedBoardTasks(boardId, updates);
 }
 
 const movingTaskIds = new Set();
@@ -191,15 +176,11 @@ async function moveTaskToColumn(task, columnId) {
 
 async function removeBoardTasks(boardId, ids) {
   await dbDeleteTasks([...ids]);
-  const tasks = state._tasksByBoard[boardId];
-  if (!tasks) return;
-  let kept = 0;
-  for (const task of tasks) if (!ids.has(task.id)) tasks[kept++] = task;
-  tasks.length = kept;
+  removeCommittedBoardTasks(boardId, ids);
 }
 
 async function clearBoardTasks(boardId) {
-  const tasks = state._tasksByBoard[boardId] || [];
+  const tasks = tasksOnBoard(boardId);
   const ids = new Set(tasks.map(task => task.id));
   const mediaIds = tasks.flatMap(task => task.files.map(file => file.id));
   if (ids.size) await removeBoardTasks(boardId, ids);
@@ -211,7 +192,6 @@ function applyActiveBoard() {
   if (!b) return;
   state.boardName = b.name;
   state.columns = b.columns;
-  state.tasks = state._tasksByBoard[b.id] || (state._tasksByBoard[b.id] = []);
 }
 
 async function persistBoards(activeBoardId = state.activeBoardId) {
@@ -234,12 +214,12 @@ async function createBoard(name) {
     columns: DEFAULT_COLUMNS()
   });
   state.boards.push(board);
-  state._tasksByBoard[board.id] = [];
+  registerEmptyTaskBoard(board.id);
   try {
     await persistBoards();
   } catch (error) {
     state.boards = state.boards.filter(b => b.id !== board.id);
-    delete state._tasksByBoard[board.id];
+    forgetTaskBoard(board.id);
     throw error;
   }
   return board;
@@ -250,7 +230,7 @@ async function removeBoard(id) {
   const nextId = remaining[0].id;
   await dbDeleteBoard(id, remaining, nextId, undoMediaIds);
   state.boards = remaining;
-  delete state._tasksByBoard[id];
+  forgetTaskBoard(id);
   state.activeBoardId = nextId;
   applyActiveBoard();
 }
@@ -258,14 +238,14 @@ async function removeBoard(id) {
 async function saveBoardLayout(boardId, name, columns) {
   const board = getBoard(boardId);
   const allowed = new Set(columns.map(column => column.id));
-  const updates = state._tasksByBoard[boardId]
+  const updates = tasksOnBoard(boardId)
     .filter(task => !allowed.has(task.columnId))
     .map(task => applyColumnChange(task, columns[0].id));
   const replaced = { ...board, name, columns };
   const boards = state.boards.map(item => item === board ? replaced : item);
   await dbSaveBoardAndTasks(boards, boardId, updates);
   state.boards = state.boards.map(item => item.id === boardId ? replaced : item);
-  applyBoardTaskChanges(boardId, updates);
+  updateCommittedBoardTasks(boardId, updates);
   if (state.activeBoardId === boardId) applyActiveBoard();
 }
 
@@ -324,14 +304,6 @@ function undoMediaIds() {
   return undoStack.flatMap(entry => entry.mediaIds || []);
 }
 
-async function mediaCleanupOrphans() {
-  try {
-    if (document.querySelector('.modal.open') || drag || savingTask || importInProgress) return;
-    const keys = await mediaGetAllKeys();
-    if (document.querySelector('.modal.open') || drag || savingTask || importInProgress) return;
-    await mediaDeleteUnreferenced(keys.filter(key => !pendingMediaDeletes.has(key)), undoMediaIds);
-  } catch (e) { console.warn('mediaCleanupOrphans', e); }
-}
 const dueMediaDeletes = new Set();
 let mediaDeleteTimer = null;
 function scheduleMediaDelete(mediaId, delay = UNDO_TTL) {
@@ -374,7 +346,7 @@ function pushUndo(op) {
 }
 async function restoreUndo(id) {
   const entry = undoStack.find(op => op.id === id);
-  if (!entry || entry.restoring || importInProgress) return;
+  if (!entry || entry.restoring) return;
   if (entry.expiresAt <= Date.now()) {
     undoStack.splice(undoStack.indexOf(entry), 1);
     entry.onExpire?.();
@@ -389,14 +361,6 @@ async function restoreUndo(id) {
   } finally { entry.restoring = false; }
 }
 
-// ============================================================
-// CROSS-TAB SYNC
-// ============================================================
-function notifyOtherTabs() {
-  if (broadcast) broadcast.postMessage({ type: 'changed', at: Date.now() });
-  if (globalThis.KanbanTaskReminders) queueTaskReminders();
-}
-let syncReloadTimer = null;
 // ============================================================
 // UI STATE
 // ============================================================
@@ -546,8 +510,7 @@ function rebucket(allTasks, boards, activeBoardId) {
   state.boards = boards;
   state.activeBoardId = activeBoardId;
 
-  const byId = {};
-  boards.forEach(b => { byId[b.id] = []; });
+  const byId = new Map(boards.map(board => [board.id, []]));
   const fallback = boards[0].id;
   const toFix = [];
 
@@ -559,92 +522,86 @@ function rebucket(allTasks, boards, activeBoardId) {
     seen.add(t.id);
 
     let bid = t.boardId;
-    if (!bid || !byId[bid]) {
+    if (!bid || !byId.has(bid)) {
       bid = fallback;
       t.boardId = bid;
       toFix.push(t);
     }
-    byId[bid].push(t);
+    byId.get(bid).push(t);
     if (raw.mediaId && !Array.isArray(raw.files) && !toFix.includes(t)) toFix.push(t);
   }
 
-  boards.forEach(b => toFix.push(...normalizeTree(byId[b.id])));
-  state._tasksByBoard = byId;
+  boards.forEach(b => toFix.push(...normalizeTree(byId.get(b.id))));
+  publishBoardTaskLists(byId);
   return toFix;
 }
 
 async function loadData() {
-  try {
-    const rawTasks = await dbGetAllTasks();
-    const settings = await dbGetSettings();
+  const rawTasks = await dbGetAllTasks();
+  const settings = await dbGetSettings();
 
-    let boards = [];
-    if (Array.isArray(settings.boards) && settings.boards.length) {
-      boards = settings.boards.map(sanitizeBoard);
-    } else if (settings.boardName || settings.columns) {
-      boards = [sanitizeBoard({
-        id: 'board_main',
-        name: settings.boardName || 'Моя доска',
-        columns: Array.isArray(settings.columns) && settings.columns.length
-          ? settings.columns : DEFAULT_COLUMNS()
-      })];
-    } else {
-      boards = [sanitizeBoard({ id: 'board_main', name: 'Моя доска' })];
-    }
-
-    if (rawTasks.length === 0 && !settings.p19_zip_imported) {
-      const legacy = tryLoadLegacyTasks();
-      if (legacy && legacy.length) {
-        const fallbackBoard = boards[0];
-        legacy.forEach((t, i) => {
-          if (!t || typeof t !== 'object') return;
-          rawTasks.push({
-            ...t,
-            id: t.id || generateId(),
-            boardId: fallbackBoard.id,
-            columnId: mapLegacyColumn(t.colId || t.columnId, fallbackBoard.columns),
-            order: typeof t.order === 'number' ? t.order : i
-          });
-        });
-      }
-    }
-
-    let activeId = settings.activeBoardId;
-    if (!activeId || !boards.some(b => b.id === activeId)) activeId = boards[0].id;
-
-    const toFix = rebucket(rawTasks, boards, activeId);
-    if (toFix.length) {
-      try { await dbPutTasks(toFix); } catch (e) { console.warn('orphans', e); }
-    }
-
-    const colFix = [];
-    for (const b of state.boards) {
-      const validCols = new Set(b.columns.map(c => c.id));
-      for (const t of state._tasksByBoard[b.id]) {
-        if (!validCols.has(t.columnId)) {
-          t.columnId = b.columns[0].id;
-          t.updatedAt = Date.now();
-          colFix.push(t);
-        }
-      }
-    }
-    if (colFix.length) {
-      try { await dbPutTasks(colFix); } catch (e) { console.warn(e); }
-    }
-
-    if (!Array.isArray(settings.boards) || !settings.boards.length) {
-      await dbPutSettingsBulk([
-        ['boards', state.boards],
-        ['activeBoardId', state.activeBoardId]
-      ]);
-    }
-
-    applyActiveBoard();
-    if (globalThis.KanbanTaskReminders) queueTaskReminders();
-  } catch (e) {
-    console.error('loadData', e);
-    showToast('Не удалось загрузить данные: ' + (e.message || ''));
+  let boards = [];
+  if (Array.isArray(settings.boards) && settings.boards.length) {
+    boards = settings.boards.map(sanitizeBoard);
+  } else if (settings.boardName || settings.columns) {
+    boards = [sanitizeBoard({
+      id: 'board_main',
+      name: settings.boardName || 'Моя доска',
+      columns: Array.isArray(settings.columns) && settings.columns.length
+        ? settings.columns : DEFAULT_COLUMNS()
+    })];
+  } else {
+    boards = [sanitizeBoard({ id: 'board_main', name: 'Моя доска' })];
   }
+
+  if (rawTasks.length === 0 && !settings.p19_zip_imported) {
+    const legacy = tryLoadLegacyTasks();
+    if (legacy && legacy.length) {
+      const fallbackBoard = boards[0];
+      legacy.forEach((t, i) => {
+        if (!t || typeof t !== 'object') return;
+        rawTasks.push({
+          ...t,
+          id: t.id || generateId(),
+          boardId: fallbackBoard.id,
+          columnId: mapLegacyColumn(t.colId || t.columnId, fallbackBoard.columns),
+          order: typeof t.order === 'number' ? t.order : i
+        });
+      });
+    }
+  }
+
+  let activeId = settings.activeBoardId;
+  if (!activeId || !boards.some(b => b.id === activeId)) activeId = boards[0].id;
+
+  const toFix = rebucket(rawTasks, boards, activeId);
+  if (toFix.length) {
+    try { await dbPutTasks(toFix); } catch (e) { console.warn('orphans', e); }
+  }
+
+  const colFix = [];
+  for (const b of state.boards) {
+    const validCols = new Set(b.columns.map(c => c.id));
+    for (const t of tasksOnBoard(b.id)) {
+      if (!validCols.has(t.columnId)) {
+        t.columnId = b.columns[0].id;
+        t.updatedAt = Date.now();
+        colFix.push(t);
+      }
+    }
+  }
+  if (colFix.length) {
+    try { await dbPutTasks(colFix); } catch (e) { console.warn(e); }
+  }
+
+  if (!Array.isArray(settings.boards) || !settings.boards.length) {
+    await dbPutSettingsBulk([
+      ['boards', state.boards],
+      ['activeBoardId', state.activeBoardId]
+    ]);
+  }
+
+  applyActiveBoard();
 }
 
 async function reloadFromDb() {

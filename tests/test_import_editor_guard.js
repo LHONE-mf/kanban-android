@@ -33,6 +33,7 @@ function fixture({saveBusy=false,switchBusy=false,editorOpen=false,confirmDeferr
     dbReplaceAll:async()=>{writes++;if(dbFailure)throw Error('db-full');},
     undoStack:[],pendingMediaDeletes:new Map(),apStop(){},
     rebucket:(_tasks,boards,id)=>{state.boards=boards;state.activeBoardId=id;state._tasksByBoard={new:[{id:'new-task'}]};},
+    tasksOnBoard: id => state._tasksByBoard[id] || [],
     applyActiveBoard(){},updateBoardSelect(){},thumbCache:{clear(){}},renderBoard(){},saveUIState(){},
     localStorage:{getItem:()=>null,setItem(){},removeItem(){}},
     nativeJapaneseCommand:async()=>null,restoreJapaneseBackup(){},

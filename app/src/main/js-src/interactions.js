@@ -70,7 +70,7 @@ async function deleteBoard(id) {
   }
   deletingBoard = true;
   try {
-    const tasks = state._tasksByBoard[id] || [];
+    const tasks = tasksOnBoard(id);
     const msg = tasks.length
       ? 'Удалить доску «' + board.name + '» вместе с ' + tasks.length + ' задачами и их вложениями? Это нельзя отменить.'
       : 'Удалить пустую доску «' + board.name + '»? Это нельзя отменить.';
@@ -95,6 +95,17 @@ async function deleteBoard(id) {
     deletingBoard = false;
   }
 }
+
+// ============================================================
+// CROSS-TAB SYNC
+// ============================================================
+function notifyOtherTabs() {
+  if (broadcast) broadcast.postMessage({ type: 'changed', at: Date.now() });
+  if (globalThis.KanbanTaskReminders) queueTaskReminders();
+}
+let syncReloadTimer = null;
+let broadcast = null;
+try { broadcast = new BroadcastChannel('kanban_sync'); } catch (_) {}
 
 function setupBroadcast() {
   if (!broadcast) return;

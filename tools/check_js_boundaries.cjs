@@ -22,8 +22,12 @@ const sectionOf = node => {
   return parts.find(part => start >= part.start && start < part.end);
 };
 const edges = new Map(parts.map(({ name }) => [name, new Set()]));
-const violations = { storageInternals: [], taskWrites: [], storageDependencies: [] };
+const violations = { storageInternals: [], taskWrites: [], taskListWrites: [], storageDependencies: [], taskListDependencies: [], modelDependencies: [] };
 const storageNames = new Set(['DB_NAME', 'DB_VERSION', 'STORE_TASKS', 'STORE_SETTINGS', 'STORE_MEDIA', 'db', 'indexedDB', 'openDB', 'wrapTxError']);
+const taskListWrites = new Set([
+  'publishBoardTaskLists', 'registerEmptyTaskBoard', 'forgetTaskBoard',
+  'appendCommittedBoardTasks', 'updateCommittedBoardTasks', 'removeCommittedBoardTasks'
+]);
 const mutators = new Set(['copyWithin', 'fill', 'pop', 'push', 'reverse', 'shift', 'sort', 'splice', 'unshift']);
 
 function taskAlias(node, visited = new Set()) {
@@ -37,6 +41,7 @@ function taskAlias(node, visited = new Set()) {
         ['tasks', '_tasksByBoard'].includes(key)) return true;
     return taskAlias(node.expression, visited);
   }
+  if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'tasksOnBoard') return true;
   if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
       ['at', 'find', 'findLast'].includes(node.expression.name.text)) {
     return taskAlias(node.expression.expression, visited);
@@ -75,6 +80,9 @@ function visit(node) {
         const owner = sectionOf(decl);
         if (owner && owner !== section) edges.get(section.name).add(owner.name);
       }
+      if (!['core.js', 'board-tasks.js'].includes(section.name) && taskListWrites.has(node.text)) {
+        violations.taskListWrites.push(`${location()} ${node.text}`);
+      }
       if (section.name !== 'storage.js' && storageNames.has(node.text)) {
         violations.storageInternals.push(`${location()} ${node.text}`);
       }
@@ -102,10 +110,10 @@ for (const name of edges.keys()) {
   if (component.length > 1) cycles.push(component.sort());
 }
 violations.storageDependencies = [...(edges.get('storage.js') || [])];
-const rendererInModel = edges.get('core.js').has('views.js');
+violations.taskListDependencies = [...(edges.get('board-tasks.js') || [])];
+violations.modelDependencies = [...edges.get('core.js')].filter(name => name !== 'board-tasks.js' && name !== 'storage.js');
 console.log(JSON.stringify({
   edges: Object.fromEntries([...edges].map(([name, targets]) => [name, [...targets].sort()])),
-  cycles, rendererInModel, ...violations
+  cycles, ...violations
 }, null, 2));
-if (!process.argv.includes('--report') && (rendererInModel ||
-    Object.values(violations).some(findings => findings.length))) process.exitCode = 1;
+if (!process.argv.includes('--report') && Object.values(violations).some(findings => findings.length)) process.exitCode = 1;

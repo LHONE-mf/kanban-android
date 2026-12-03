@@ -1,14 +1,14 @@
 // C-06: failed multi-file saves wait for every staged blob to be discarded.
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const useBoardTaskLists = require('./board-task-lists');
 const core = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
-const writes = core.slice(core.indexOf('function applyBoardTaskChanges('), core.indexOf('const movingTaskIds'));
+const writes = core.slice(core.indexOf('function allBoardTasks('), core.indexOf('const movingTaskIds'));
 const src=fs.readFileSync('app/src/main/js-src/tasks.js','utf8');
 const a=src.indexOf('async function _saveTask()');
 const b=src.indexOf('\nfunction isModalDirty()',a);
 assert.ok(a>0&&b>a);
 const selected=[{name:'one.txt',size:10},{name:'two.txt',size:10}];
 const state={tasks:[],activeBoardId:'b'};
-state._tasksByBoard = { b: state.tasks };
 const fields={taskTitle:'Multi file',taskParent:'col:todo',taskDeadline:'',taskDesc:'',taskTags:''};
 const deleted=[];let storageFailure='file',saveAttempts=0;
 const context={
@@ -25,7 +25,7 @@ const context={
   dbPutTasks:async()=>{saveAttempts++;if(storageFailure==='database')throw Error('disk');},
   closeModal:()=>{},notifyOtherTabs:()=>{},renderBoard:()=>{},scheduleMediaDelete:()=>{}
 };
-vm.createContext(context);
+useBoardTaskLists(context, { b: state.tasks });
 vm.runInContext(writes + src.slice(a,b)+'\nthis.save=_saveTask;',context);
 (async()=>{
   await context.save();

@@ -2,8 +2,9 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const useBoardTaskLists = require('./board-task-lists');
 const core = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
-const taskWrites = core.slice(core.indexOf('function applyBoardTaskChanges('), core.indexOf('const movingTaskIds'));
+const taskWrites = core.slice(core.indexOf('function allBoardTasks('), core.indexOf('const movingTaskIds'));
 const source = fs.readFileSync('app/src/main/js-src/interactions.js', 'utf8');
 const begin = source.indexOf('function setupDragAndDrop() {');
 const end = source.indexOf('// ============================================================\n// EVENT BINDINGS', begin);
@@ -113,8 +114,9 @@ function scenario({withDescendants = false, failWrite = false, allowScroll = fal
     showToast:msg=>{toasts.push(msg);}
   };
   sandbox.state.activeBoardId = 'board';
-  sandbox.state._tasksByBoard = { board: sandbox.state.tasks };
-  vm.runInNewContext(taskWrites + source.slice(begin,end),sandbox);
+  const { publish } = useBoardTaskLists(sandbox, { board: sandbox.state.tasks });
+  sandbox.publish = publish;
+  vm.runInContext(taskWrites + source.slice(begin,end),sandbox);
   const down = (pointerId=1, grip=false) => sandbox.onPointerDown({
     button:0,pointerId,pointerType:'touch',clientX:110,clientY:150,cancelable:true,
     preventDefault(){downPrevented++;},
@@ -346,7 +348,11 @@ function scenario({withDescendants = false, failWrite = false, allowScroll = fal
 
   // P17.5: a large destination column must not scan the task array per card.
   s=scenario({withDescendants:true});
-  const large = s.sandbox.state.tasks;
+  class ScanGuard extends Array {
+    find() { throw Error('unexpected per-card find'); }
+    findIndex() { throw Error('unexpected per-update findIndex'); }
+  }
+  const large = ScanGuard.from(s.sandbox.state.tasks);
   for(let i=0;i<500;i++){
     const id='destination-'+i;
     large.push({id,parentId:'',columnId:'col_b',order:i+1});
@@ -357,18 +363,18 @@ function scenario({withDescendants = false, failWrite = false, allowScroll = fal
   }
   for(let i=0;i<2496;i++)large.push({id:'other-'+i,parentId:'',columnId:'col_a',order:i+2});
   assert.equal(large.length,3000);
-  large.find=()=>{throw Error('unexpected per-card find');};
-  large.findIndex=()=>{throw Error('unexpected per-update findIndex');};
+  s.sandbox.publish({ board: large });
   const unrelated=large[3];
   s.down();s.activate();s.move(370,150);
   await s.up(370,150);
   assert.equal(s.writes.length,1);
   assert.equal(s.writes[0].length,503,'500 reordered cards, parent and two descendants');
   assert.equal(s.toasts.length,0);
-  assert.equal(large[0].order,500);
-  assert.ok(large.slice(0,3).every(t=>t.columnId==='col_b'));
-  assert.equal(large[3],unrelated,'unrelated task identity preserved');
-  assert.ok(large.slice(4,504).every((t,i)=>t.order===i));
+  const reordered = s.sandbox.state.tasks;
+  assert.equal(reordered[0].order,500);
+  assert.ok(reordered.slice(0,3).every(t=>t.columnId==='col_b'));
+  assert.equal(reordered[3],unrelated,'unrelated task identity preserved');
+  assert.ok(reordered.slice(4,504).every((t,i)=>t.order===i));
 
   // The committed task is located again by ID after the asynchronous write.
   s=scenario({withDescendants:true});
@@ -383,20 +389,19 @@ function scenario({withDescendants = false, failWrite = false, allowScroll = fal
   await Promise.resolve();
   assert.equal(typeof finishWrite,'function');
   const before=s.sandbox.state.tasks;
-  const replacement=[before[3],before[2],before[0]]; // child absent, other positions changed
-  replacement.findIndex=()=>{throw Error('unexpected post-write findIndex');};
-  s.sandbox.state.tasks=replacement;
-  s.sandbox.state._tasksByBoard.board = replacement;
+  const replacement = ScanGuard.of(before[3], before[2], before[0]); // child absent, positions changed
+  s.sandbox.publish({ board: replacement });
   finishWrite();
   await saving;
   assert.equal(s.toasts.length,0);
-  assert.equal(s.sandbox.state.tasks,replacement);
-  assert.equal(replacement[0],before[3]);
-  assert.equal(replacement[1].id,'grandchild');
-  assert.equal(replacement[1].columnId,'col_b');
-  assert.equal(replacement[2].id,'task1');
-  assert.equal(replacement[2].columnId,'col_b');
-  assert.equal(replacement.length,3,'missing tasks are not resurrected');
+  assert.notEqual(s.sandbox.state.tasks,replacement);
+  const published = s.sandbox.state.tasks;
+  assert.equal(published[0],before[3]);
+  assert.equal(published[1].id,'grandchild');
+  assert.equal(published[1].columnId,'col_b');
+  assert.equal(published[2].id,'task1');
+  assert.equal(published[2].columnId,'col_b');
+  assert.equal(published.length,3,'missing tasks are not resurrected');
 
   // P17.6: compare the binary hit-test with the former exhaustive search
   // for ordered, unequal-height cards, subpixels, ties and changing geometry.

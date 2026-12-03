@@ -50,6 +50,7 @@ function fixture({failWrite=false,delayConfirm=false}={}) {
       state.boards=boards;state.activeBoardId=id;
       state._tasksByBoard=Object.fromEntries(boards.map(b=>[b.id,tasks.filter(t=>t.boardId===b.id)]));
     },
+    tasksOnBoard: id => state._tasksByBoard[id] || [],
     applyActiveBoard(){},updateBoardSelect(){},renderBoard:()=>renders++,saveUIState(){},
     localStorage:{getItem:()=>null,setItem(){},removeItem(){}},
     nativeJapaneseCommand:async()=>null,

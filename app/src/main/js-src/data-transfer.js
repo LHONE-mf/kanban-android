@@ -425,7 +425,7 @@ async function importZipData(file) {
 async function exportData() {
   if (canUseZip()) return exportZipData();
   try {
-    const allTasks = Object.values(state._tasksByBoard).flat();
+    const allTasks = allBoardTasks();
     const settings = await dbGetSettings();
     const nativeJapanese = await nativeJapaneseCommand('read');
     const version = allTasks.some(t => t.files.some(f => f.resultId)) ? 8 : allTasks.some(t => t.results?.length) ? 7 : 6;
@@ -729,7 +729,7 @@ async function importSingleFile(file) {
   catch (e) { alert('Ошибка импорта: ' + e.message); return; }
 
   const totalWarn = plan.report.warnings.length;
-  const message = `Текущие ${state.boards.length} досок и ${Object.values(state._tasksByBoard).reduce((s,a)=>s+a.length,0)} задач будут заменены на ${plan.boards.length} досок и ${plan.tasks.length} задач из файла.`
+  const message = `Текущие ${state.boards.length} досок и ${state.boards.reduce((count, board) => count + tasksOnBoard(board.id).length, 0)} задач будут заменены на ${plan.boards.length} досок и ${plan.tasks.length} задач из файла.`
     + (plan.japanese ? '\nСохранённый прогресс японского языка из архива заменит совпадающие настройки.' : '')
     + (plan.nativeJapanese ? '\nНативная мини-викторина японского также будет восстановлена.' : '')
     + (totalWarn ? `\n\nПредупреждений: ${totalWarn}. См. консоль.` : '');

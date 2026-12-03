@@ -107,7 +107,7 @@ function taskReminderRows() {
   for (const board of state.boards) {
     if (!validId(board.id)) continue;
     const done = new Set(board.columns.filter(column => column.isDone).map(column => column.id));
-    for (const task of state._tasksByBoard[board.id] || []) {
+    for (const task of tasksOnBoard(board.id)) {
       if (!task.reminderTime || !task.deadline || !isValidISODate(task.deadline) || !validId(task.id) || done.has(task.columnId)) continue;
       rows.push({ task: task.id, board: board.id, title: task.title.slice(0, 200), date: task.deadline, time: task.reminderTime });
     }
@@ -163,7 +163,7 @@ async function openReminderTask() {
     }, 10000);
     return;
   }
-  if (!state._tasksByBoard[target.board]?.some(task => task.id === target.task)) {
+  if (!tasksOnBoard(target.board).some(task => task.id === target.task)) {
     showToast('Задача из напоминания удалена или перемещена');
     return;
   }
@@ -451,7 +451,7 @@ function showVoiceDrafts(event) {
       !$('#taskModal').classList.contains('open') || !Array.isArray(event.items)) return;
   const panel = $('#recDrafts');
   const selected = new Set(newFiles.map(file => file._voiceDraft));
-  const saved = new Set(Object.values(state._tasksByBoard).flatMap(tasks => tasks.flatMap(task => task.files.map(file => file.id))));
+  const saved = new Set(allBoardTasks().flatMap(task => task.files.map(file => file.id)));
   for (const draft of event.items) {
     if (!voiceDraftId.test(draft.draft)) continue;
     if (saved.has('m_voice_' + draft.draft)) { forgetVoiceDraft(draft.draft); continue; }
@@ -640,6 +640,14 @@ async function registerServiceWorker() {
 // ============================================================
 // INIT
 // ============================================================
+async function mediaCleanupOrphans() {
+  try {
+    if (document.querySelector('.modal.open') || drag || savingTask || importInProgress) return;
+    const keys = await mediaGetAllKeys();
+    if (document.querySelector('.modal.open') || drag || savingTask || importInProgress) return;
+    await mediaDeleteUnreferenced(keys.filter(key => !pendingMediaDeletes.has(key)), undoMediaIds);
+  } catch (e) { console.warn('mediaCleanupOrphans', e); }
+}
 async function init() {
   initTheme();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -655,7 +663,13 @@ async function init() {
     } catch (error) { alert('Восстановление настроек ZIP будет повторено при следующем запуске: ' + error.message); }
   }
 
-  await loadData();
+  try {
+    await loadData();
+    if (globalThis.KanbanTaskReminders) queueTaskReminders();
+  } catch (error) {
+    console.error('loadData', error);
+    showToast('Не удалось загрузить данные: ' + (error.message || ''));
+  }
   loadUIState();
   updateBoardSelect();
 

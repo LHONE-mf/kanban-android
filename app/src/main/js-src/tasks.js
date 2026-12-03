@@ -25,7 +25,9 @@ async function deleteTask(taskId) {
   });
   notifyOtherTabs();
   if (state.activeBoardId === boardId) renderTaskCollectionChange(root, true, rootBeforeRemoval);
-  showToast(`Удалено: «${truncate(root.title, 40)}»${gone.length > 1 ? ` и ещё ${gone.length - 1}` : ''}`, 'Вернуть', () => restoreUndo(undoId), 5000);
+  showToast(`Удалено: «${truncate(root.title, 40)}»${gone.length > 1 ? ` и ещё ${gone.length - 1}` : ''}`, 'Вернуть', () => {
+    if (!importInProgress) return restoreUndo(undoId);
+  }, 5000);
 }
 
 // ============================================================

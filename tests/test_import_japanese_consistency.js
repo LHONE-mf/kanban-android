@@ -72,6 +72,7 @@ function fixture({webFailure=false,nativeFailure=false,readFailure=false,dbFailu
       state.boards=boards;state.activeBoardId=id;
       state._tasksByBoard={'new-board':tasks};
     },
+    tasksOnBoard: id => state._tasksByBoard[id] || [],
     applyActiveBoard(){},updateBoardSelect(){},thumbCache:{clear(){}},
     renderBoard:()=>rendered++,saveUIState(){},
     showToast:msg=>toasts.push(msg)

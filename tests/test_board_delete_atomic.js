@@ -2,10 +2,11 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const useBoardTaskLists = require('./board-task-lists');
 const source = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
 const ui = fs.readFileSync('app/src/main/js-src/interactions.js', 'utf8');
 const uiStart = ui.indexOf('let deletingBoard = false;');
-const uiEnd = ui.indexOf('function setupBroadcast(', uiStart);
+const uiEnd = ui.indexOf('// CROSS-TAB SYNC', uiStart);
 const owner = source.slice(source.indexOf('async function removeBoard('), source.indexOf('async function saveBoardLayout('));
 const storage = fs.readFileSync('app/src/main/js-src/storage.js', 'utf8');
 const dbStart = storage.indexOf('async function dbDeleteBoard(');
@@ -62,7 +63,7 @@ function fixture({confirm=true,last=false,saving=false}={}) {
     updateBoardSelect(){},applyActiveBoard(){},renderBoard(){renders++;},saveUIState(){},
     notifyOtherTabs(){notified++;}
   };
-  vm.createContext(ctx);
+  useBoardTaskLists(ctx, state._tasksByBoard);
   vm.runInContext(owner + ui.slice(uiStart,uiEnd)+'\n'+storage.slice(dbStart,dbEnd)
     +'\nthis.deleteBoardUnderTest=deleteBoard;this.lock=()=>deletingBoard;',ctx);
   function complete(){

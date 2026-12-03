@@ -52,7 +52,23 @@ capture_fixture() {
 "${device[@]}" install "$baseline"
 connect_kanban
 capture_fixture seed
+capture_fixture snapshot "$work/seeded.json"
+# The seed writes localStorage synchronously from JS, but WebView may persist
+# it asynchronously. Prove the old APK can recover the fixture after a process
+# restart before attributing any missing value to the APK update.
+node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); require("assert/strict").deepEqual(JSON.parse(s.japanese), ["あ"]);' "$work/seeded.json"
+"${device[@]}" shell input keyevent KEYCODE_HOME
+# Give the backgrounded WebView an opportunity to complete pending disk writes.
+# The strict snapshot comparison below, not the delay, is the persistence gate.
+sleep 10
+"${device[@]}" shell am force-stop com.kanban.offline
+connect_kanban
 capture_fixture snapshot "$work/before.json"
+if ! cmp "$work/seeded.json" "$work/before.json"; then
+    echo 'Baseline APK did not preserve the seeded fixture across restart; update not attempted.' >&2
+    exit 1
+fi
+echo 'Baseline fixture verified across process restart before update.'
 "${device[@]}" install -r "$candidate"
 connect_kanban
 capture_fixture snapshot "$work/after.json"

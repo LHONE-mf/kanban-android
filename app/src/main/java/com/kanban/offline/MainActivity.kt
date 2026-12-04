@@ -789,7 +789,7 @@ class MainActivity : ComponentActivity() {
     private val allMiniQuestions get() = miniQuestions + katakanaQuestions
 
     private fun styleThemeButton(button: Button, dark: Boolean) {
-        val foreground = if (dark) Color.rgb(250, 250, 250) else Color.rgb(23, 23, 23)
+        val foreground = if (dark) Color.rgb(255, 116, 108) else Color.rgb(23, 23, 23)
         val fill = if (dark) Color.rgb(38, 38, 38) else Color.rgb(245, 245, 245)
         button.backgroundTintList = null
         button.background = GradientDrawable().apply {
@@ -801,7 +801,7 @@ class MainActivity : ComponentActivity() {
 
     private fun applyMiniTheme(dark: Boolean) {
         miniDarkTheme = dark
-        val background = if (dark) Color.rgb(10, 10, 10) else Color.rgb(250, 250, 250)
+        val background = if (dark) ContextCompat.getColor(this, R.color.comrade_icon_background) else Color.rgb(250, 250, 250)
         val toolbarColor = if (dark) Color.rgb(23, 23, 23) else Color.rgb(255, 255, 255)
         window.statusBarColor = background
         window.navigationBarColor = toolbarColor

@@ -92,6 +92,23 @@ class UiRegressionTests(unittest.TestCase):
         self.assertIn('document.documentElement.setAttribute(\'data-theme\', t)', self.theme_js)
         self.assertIn("localStorage.setItem('kanban_theme', t)", self.theme_js)
 
+    def test_comrade_dark_brand_palette(self):
+        # Source-level theme contract, not a device rendering test.
+        dark = self.design_css.split(':root[data-theme="dark"] {', 1)[1].split('}', 1)[0]
+        self.assertIn('--bg: #0b0b0d', dark)
+        self.assertIn('--btn-bg: var(--brand-fill)', dark)
+        self.assertIn('--btn-text: var(--brand-on-fill)', dark)
+        self.assertIn('--accent: #ff746c', dark)
+        self.assertIn('--brand-fill: #b91c1c', dark)
+        self.assertIn('--brand-on-fill: #ffffff', dark)
+        self.assertIn(':root[data-theme="dark"] .view-tab.active::after', self.design_css)
+        self.assertIn(':root[data-theme="dark"] body.japanese-learning .choices button.correct', self.design_css)
+        self.assertIn('Color.rgb(255, 116, 108) else Color.rgb(23, 23, 23)', self.main)
+        self.assertIn('R.color.comrade_icon_background', self.main)
+        # Brand accents never replace the three semantic status colors.
+        self.assertIn('--status-progress: #60a5fa; --status-done: #34d399', self.css)
+        self.assertNotIn('--status-done:', self.design_css)
+
     def test_native_theme_bridge(self):
         self.assertIn("KanbanTheme.postMessage(t)", self.main)
         self.assertIn('applyMiniTheme(message.data == "dark")', self.main)

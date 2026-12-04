@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('app/src/main/js-src/views.js','utf8');
 const start = source.indexOf('function createTaskCard(');
-const end = source.indexOf('\nfunction topOrder(',start);
+const end = source.indexOf('\nasync function moveCardToAdjacentColumn(',start);
 assert.ok(start >= 0 && end > start);
 const context = {
   document: {

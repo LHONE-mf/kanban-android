@@ -6,7 +6,18 @@
   --ui-control-height: 38px;
   --ui-ease: 160ms ease;
 }
-:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0b0d; /* Comrade launcher background */
+  --accent: #ff746c; /* readable red accent on graphite */
+  --brand-fill: #b91c1c;
+  --brand-hover: #c62828;
+  --brand-on-fill: #ffffff;
+  --brand-tint: #32191a;
+  --btn-bg: var(--brand-fill);
+  --btn-text: var(--brand-on-fill);
+  --btn-hover: var(--brand-hover);
+}
 :root:not([data-theme="dark"]) { color-scheme: light; }
 button, input, select, textarea { font-family: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
@@ -120,4 +131,44 @@ body.japanese-learning .card { border-radius: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .task-card { transition: none; }
+}
+
+/* Brand accents are dark-only. Status, priority and error colors remain semantic. */
+:root[data-theme="dark"] .logo,
+:root[data-theme="dark"] .view-tab.active { color: var(--accent); }
+:root[data-theme="dark"] .view-tab.active::after { background: var(--accent); }
+:root[data-theme="dark"] .chip.active {
+  background: var(--brand-tint);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+:root[data-theme="dark"] .input:focus,
+:root[data-theme="dark"] .select:focus,
+:root[data-theme="dark"] .modal .field input:focus,
+:root[data-theme="dark"] .modal .field textarea:focus,
+:root[data-theme="dark"] .modal .field select:focus { border-color: var(--accent); }
+:root[data-theme="dark"] .checklist-row input[type="checkbox"],
+:root[data-theme="dark"] .column-row .col-done-label input { accent-color: var(--brand-fill); }
+:root[data-theme="dark"] .task-card:focus-visible,
+:root[data-theme="dark"] .task-drag-handle:focus-visible { outline-color: var(--accent); }
+:root[data-theme="dark"] .task-list.drag-over { background: var(--brand-tint); }
+:root[data-theme="dark"] .mm-node.sel rect,
+:root[data-theme="dark"] .mm-drop rect { stroke: var(--accent); }
+:root[data-theme="dark"] .mm-task.has-files rect {
+  fill: color-mix(in srgb, var(--accent) 9%, var(--surface));
+}
+:root[data-theme="dark"] .mm-badge rect { fill: var(--brand-fill); }
+:root[data-theme="dark"] .ap-fill { color: var(--accent); }
+:root[data-theme="dark"] body.japanese-learning .tabs button.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--brand-tint);
+}
+:root[data-theme="dark"] body.japanese-learning .page button.primary {
+  background: var(--brand-fill);
+  color: var(--brand-on-fill);
+  border-color: var(--brand-fill);
+}
+:root[data-theme="dark"] body.japanese-learning .choices button.correct {
+  border-color: #4ade80;
 }

@@ -1,9 +1,15 @@
 name: Android APK
 on:
   push:
+    branches-ignore: ['audit/**']
   pull_request:
   workflow_dispatch:
     inputs:
+      upload_apk:
+        description: 'Upload signed development and instrumentation APKs for manual acceptance'
+        required: false
+        type: boolean
+        default: false
       publish_apk:
         description: 'Publish standalone Comrade APK to Releases (requires separate approval)'
         required: false
@@ -14,6 +20,7 @@ jobs:
   build:
     permissions:
       contents: write
+      actions: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,8 +42,11 @@ jobs:
           keytool -list -keystore .github/keys/kanban-debug.keystore -storepass android -alias androiddebugkey >/dev/null
       - name: Run project regression tests
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
-      - name: Verify generated Kanban JavaScript
-        run: python3 tools/build_kanban_js.py --check
+      - name: Verify generated Kanban JavaScript and source boundaries
+        run: |
+          python3 tools/build_kanban_js.py --check
+          npm install --prefix "$RUNNER_TEMP/kanban-ast" --ignore-scripts --no-audit --no-fund typescript@5.9.3
+          NODE_PATH="$RUNNER_TEMP/kanban-ast/node_modules" node tools/check_js_boundaries.cjs
       - name: Verify P17.1 benchmark harness
         run: node benchmarks/comrade-performance.js --check
       - name: Report P17.1 synthetic Node performance baseline
@@ -45,6 +55,10 @@ jobs:
         run: node tests/test_android_upgrade_contract.js
       - name: Check JavaScript syntax
         run: node --check app/src/main/assets/kanban.js
+      - name: Check IndexedDB boundary and transaction
+        run: node tests/test_storage_boundary.js
+      - name: Check atomic card shortcut moves
+        run: node tests/test_task_shortcut_move.js
       - name: Verify removal of the AI experiment
         run: node tests/test_no_ai.js
       - name: Test task priority badges in all four states
@@ -67,8 +81,10 @@ jobs:
         run: node tests/test_task_editor_atomic.js
       - name: Protect unsaved task edits on board switching
         run: node tests/test_board_switch_guard.js
-      - name: Keep board deletion atomic and shared attachments safe
-        run: node tests/test_board_delete_atomic.js
+      - name: Keep board operations atomic and shared attachments safe
+        run: |
+          node tests/test_board_delete_atomic.js
+          node tests/test_board_clear_scope.js
       - name: Check mobile attachment controls
         run: node tests/test_attachment_layout.js
       - name: Test Android Back and exact original Comrade icons
@@ -117,6 +133,11 @@ jobs:
         run: node tests/test_native_file_open.js
       - name: Verify combined media, menu and drag features
         run: node tests/test_combined_mobile_media.js
+      - name: Verify P19 Pomodoro, task reminders and ZIP backup contracts
+        run: |
+          node tests/test_native_pomodoro.js
+          node tests/test_task_reminders.js
+          node tests/test_zip_backup.js
       - name: Compile Kotlin before APK packaging
         env:
           KANBAN_DEBUG_KEYSTORE_PATH: ${{ github.workspace }}/.github/keys/kanban-debug.keystore
@@ -140,9 +161,62 @@ jobs:
           echo "$INFO" | grep -q "versionCode='${{ github.run_number }}'"
           echo "Verified package, versionCode and persistent signing certificate."
       - uses: actions/upload-artifact@v4
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.upload_apk) ||
+          (github.event_name != 'workflow_dispatch' && !startsWith(github.head_ref, 'audit/')) }}
         with:
           name: kanban-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Build Android storage tests
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.upload_apk)
+        env:
+          KANBAN_DEBUG_KEYSTORE_PATH: ${{ github.workspace }}/.github/keys/kanban-debug.keystore
+        run: gradle :app:assembleDebugAndroidTest --no-daemon
+      - name: Fetch the signed phase 2 baseline APK
+        if: github.event_name == 'pull_request' && github.head_ref == 'audit/phase2-p19'
+        uses: actions/download-artifact@v4
+        with:
+          name: kanban-debug-apk
+          path: p19-upgrade-base
+          github-token: ${{ github.token }}
+          # Android APK run for main at a31451e2483aa83223f51cc7531e77056469eef7.
+          run-id: 46048397158
+      - name: Enable the P19 test emulator
+        if: github.event_name == 'pull_request' && github.head_ref == 'audit/phase2-p19'
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Check P19 in-place upgrade and storage instrumentation
+        if: github.event_name == 'pull_request' && github.head_ref == 'audit/phase2-p19'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          disk-size: 2048M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
+          script: |
+            bash tools/verify_p19_android_upgrade.sh p19-upgrade-base/app-debug.apk app/build/outputs/apk/debug/app-debug.apk
+            adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell am instrument -w -r com.kanban.offline.test/com.kanban.offline.KanbanStorageInstrument > "$RUNNER_TEMP/p19-instrumentation.log"
+            cat "$RUNNER_TEMP/p19-instrumentation.log"
+            grep -Fq 'P19 Android SQLite, voice drafts, ZIP and photo checks passed' "$RUNNER_TEMP/p19-instrumentation.log"
+            grep -Fq 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/p19-instrumentation.log"
+      - name: Upload P19 acceptance APK after upgrade checks
+        if: github.event_name == 'pull_request' && github.head_ref == 'audit/phase2-p19'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kanban-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.upload_apk) ||
+          (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'audit/')) }}
+        with:
+          name: kanban-storage-test-apk
+          path: app/build/outputs/apk/androidTest/debug/*.apk
           if-no-files-found: error
 
       # Actions artifacts are ZIP containers, which some Android file managers
@@ -167,7 +241,7 @@ jobs:
 
 
       - name: Check release signing configuration
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !startsWith(github.ref_name, 'audit/')
         id: signing
         env:
           KEYSTORE_B64: ${{ secrets.KANBAN_KEYSTORE_BASE64 }}

@@ -2,7 +2,10 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const useBoardTaskLists = require('./board-task-lists');
 
+const core = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
+const writes = core.slice(core.indexOf('function allBoardTasks('), core.indexOf('const movingTaskIds'));
 const src = fs.readFileSync('app/src/main/js-src/tasks.js', 'utf8');
 const start = src.indexOf('async function duplicateTask(');
 const end = src.indexOf('// FOCUS TRAP', start);
@@ -46,8 +49,8 @@ async function scenario(failAt, withAttachments = true) {
     closeModal: () => {}, notifyOtherTabs: () => {}, renderBoard: () => {},
     renderTaskCollectionChange: () => {}
   };
-  vm.createContext(ctx);
-  vm.runInContext(src.slice(start, end) + '\nthis.duplicate = duplicateTask;', ctx);
+  useBoardTaskLists(ctx, { 'board-a': state.tasks });
+  vm.runInContext(writes + src.slice(start, end) + '\nthis.duplicate = duplicateTask;', ctx);
   await ctx.duplicate('task-original');
   return {state, stored, deleted, saved, toasts, events};
 }

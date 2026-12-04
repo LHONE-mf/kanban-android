@@ -1,5 +1,8 @@
 // C-06: failed multi-file saves wait for every staged blob to be discarded.
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const useBoardTaskLists = require('./board-task-lists');
+const core = fs.readFileSync('app/src/main/js-src/core.js', 'utf8');
+const writes = core.slice(core.indexOf('function allBoardTasks('), core.indexOf('const movingTaskIds'));
 const src=fs.readFileSync('app/src/main/js-src/tasks.js','utf8');
 const a=src.indexOf('async function _saveTask()');
 const b=src.indexOf('\nfunction isModalDirty()',a);
@@ -17,12 +20,13 @@ const context={
     if(storageFailure==='file'&&f===selected[1])throw Error('full disk');
     return {id:'m-'+f.name,name:f.name,type:'text/plain',size:f.size};
   },
-  mediaDelete:async id=>{await new Promise(resolve=>setImmediate(resolve));deleted.push(id);},
+  undoMediaIds: () => [],
+  mediaDeleteUnreferenced:async ids=>{await new Promise(resolve=>setImmediate(resolve));deleted.push(...ids);},
   dbPutTasks:async()=>{saveAttempts++;if(storageFailure==='database')throw Error('disk');},
   closeModal:()=>{},notifyOtherTabs:()=>{},renderBoard:()=>{},scheduleMediaDelete:()=>{}
 };
-vm.createContext(context);
-vm.runInContext(src.slice(a,b)+'\nthis.save=_saveTask;',context);
+useBoardTaskLists(context, { b: state.tasks });
+vm.runInContext(writes + src.slice(a,b)+'\nthis.save=_saveTask;',context);
 (async()=>{
   await context.save();
   assert.equal(saveAttempts,0,'no task should be written when second blob fails');

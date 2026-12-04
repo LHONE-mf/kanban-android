@@ -5,11 +5,6 @@
 // ============================================================
 // CONSTANTS
 // ============================================================
-const DB_NAME = 'kanban_db_v2';
-const DB_VERSION = 1;
-const STORE_TASKS = 'tasks';
-const STORE_SETTINGS = 'settings';
-const STORE_MEDIA = 'media';
 const VALID_VIEWS = ['kanban', 'dashboard', 'mindmap', 'calendar'];
 
 const DEFAULT_COLUMNS = () => ([
@@ -35,15 +30,12 @@ const UNDO_TTL = 5500;
 // ============================================================
 // STATE
 // ============================================================
-let db = null;
-
 let state = {
   boards: [],
   activeBoardId: '',
   boardName: '',
   columns: [],
-  tasks: [],
-  _tasksByBoard: {}
+  get tasks() { return tasksOnBoard(this.activeBoardId); }
 };
 
 let currentView = 'kanban';
@@ -77,9 +69,6 @@ let lightboxToken = 0;
 const thumbCache = new Map();
 const objectURLs = new Set();
 const pendingMediaDeletes = new Map();
-
-let broadcast = null;
-try { broadcast = new BroadcastChannel('kanban_sync'); } catch (_) {}
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -138,11 +127,64 @@ function normalizeTree(tasks) {
   }
   return fix;
 }
-async function syncKids(t) {
-  const ch = subtree(t.id).filter(d => d.columnId !== t.columnId).map(d => applyColumnChange(d, t.columnId));
-  if (!ch.length) return;
-  await dbPutTasks(ch);
-  ch.forEach(c => { const i = state.tasks.findIndex(x => x.id === c.id); if (i > -1) state.tasks[i] = c; });
+function topOrder(colId) {
+  const orders = state.tasks.filter(t => t.columnId === colId).map(t => t.order ?? 0);
+  return orders.length ? Math.min(...orders) - 1 : 0;
+}
+
+function allBoardTasks() {
+  return state.boards.flatMap(board => tasksOnBoard(board.id));
+}
+
+async function addBoardTask(task) {
+  await dbPutTask(task);
+  appendCommittedBoardTasks(task.boardId, [task]);
+}
+
+async function restoreBoardTasks(boardId, tasks) {
+  await dbPutTasks(tasks);
+  appendCommittedBoardTasks(boardId, tasks);
+}
+
+async function saveTaskEdit(candidate, descendants) {
+  const updates = [candidate, ...descendants];
+  await dbPutTasks(updates);
+  updateCommittedBoardTasks(candidate.boardId, updates, candidate);
+}
+
+async function updateBoardTasks(boardId, updates) {
+  await dbPutTasks(updates);
+  updateCommittedBoardTasks(boardId, updates);
+}
+
+const movingTaskIds = new Set();
+async function moveTaskToColumn(task, columnId) {
+  if (movingTaskIds.has(task.id)) return false;
+  const boardId = state.activeBoardId;
+  movingTaskIds.add(task.id);
+  try {
+    const moved = { ...applyColumnChange(task, columnId), order: topOrder(columnId) };
+    const descendants = subtree(task.id)
+      .filter(child => child.columnId !== columnId)
+      .map(child => applyColumnChange(child, columnId));
+    await updateBoardTasks(boardId, [moved, ...descendants]);
+    return true;
+  } finally {
+    movingTaskIds.delete(task.id);
+  }
+}
+
+async function removeBoardTasks(boardId, ids) {
+  await dbDeleteTasks([...ids]);
+  removeCommittedBoardTasks(boardId, ids);
+}
+
+async function clearBoardTasks(boardId) {
+  const tasks = tasksOnBoard(boardId);
+  const ids = new Set(tasks.map(task => task.id));
+  const mediaIds = tasks.flatMap(task => task.files.map(file => file.id));
+  if (ids.size) await removeBoardTasks(boardId, ids);
+  return mediaIds;
 }
 
 function applyActiveBoard() {
@@ -150,16 +192,6 @@ function applyActiveBoard() {
   if (!b) return;
   state.boardName = b.name;
   state.columns = b.columns;
-  state.tasks = state._tasksByBoard[b.id] || (state._tasksByBoard[b.id] = []);
-  updateBoardSelect();
-}
-
-function updateBoardSelect() {
-  const sel = $('#boardSelect');
-  if (!sel) return;
-  sel.innerHTML = state.boards.map(b =>
-    `<option value="${escapeHtml(b.id)}"${b.id === state.activeBoardId ? ' selected' : ''}>${escapeHtml(b.name)}</option>`
-  ).join('');
 }
 
 async function persistBoards(activeBoardId = state.activeBoardId) {
@@ -169,102 +201,52 @@ async function persistBoards(activeBoardId = state.activeBoardId) {
   ]);
 }
 
-let switchingBoard = false;
-async function switchBoard(id) {
-  const select = $('#boardSelect');
-  if (switchingBoard || !getBoard(id) || id === state.activeBoardId) {
-    if (select) select.value = state.activeBoardId;
-    return false;
-  }
-  switchingBoard = true;
-  try {
-    if (savingTask) {
-      showToast('Дождитесь сохранения задачи');
-      return false;
-    }
-    const modal = $('#taskModal');
-    if (modal.classList.contains('open') && isModalDirty()) {
-      const discard = await confirmDialog('Сменить доску без сохранения?', 'Несохранённые изменения задачи будут потеряны.');
-      if (!discard) return false;
-    }
-    // A save may have started while the confirmation dialog was open.
-    if (savingTask) {
-      showToast('Дождитесь сохранения задачи');
-      return false;
-    }
-    try { await persistBoards(id); }
-    catch (e) { showToast('Не сохранилось: ' + e.message); return false; }
-    if (modal.classList.contains('open')) closeModal('taskModal');
-    state.activeBoardId = id;
-    applyActiveBoard();
-    renderBoard();
-    saveUIState();
-    notifyOtherTabs();
-    return true;
-  } finally {
-    switchingBoard = false;
-    if (select) select.value = state.activeBoardId;
-  }
+async function activateBoard(id) {
+  await persistBoards(id);
+  state.activeBoardId = id;
+  applyActiveBoard();
 }
 
-async function addBoard(name) {
+async function createBoard(name) {
   const board = sanitizeBoard({
     id: 'board_' + generateId(),
     name: (name || '').trim() || 'Новая доска',
     columns: DEFAULT_COLUMNS()
   });
   state.boards.push(board);
-  state._tasksByBoard[board.id] = [];
-  try { await persistBoards(); }
-  catch (e) {
+  registerEmptyTaskBoard(board.id);
+  try {
+    await persistBoards();
+  } catch (error) {
     state.boards = state.boards.filter(b => b.id !== board.id);
-    delete state._tasksByBoard[board.id];
-    showToast('Не удалось создать доску: ' + e.message); return;
+    forgetTaskBoard(board.id);
+    throw error;
   }
-  await switchBoard(board.id);
-  showToast(`Доска «${board.name}» создана`);
+  return board;
 }
 
-let deletingBoard = false;
-async function deleteBoard(id) {
-  if (deletingBoard) return false;
-  if (state.boards.length <= 1) { showToast('Нельзя удалить единственную доску'); return false; }
-  const board = getBoard(id);
-  if (!board) return false;
-  if (savingTask || switchingBoard || importInProgress || $('#taskModal').classList.contains('open')) {
-    showToast('Сначала завершите редактирование или импорт'); return false;
-  }
-  deletingBoard = true;
-  try {
-    const tasks = state._tasksByBoard[id] || [];
-    const msg = tasks.length
-      ? 'Удалить доску «' + board.name + '» вместе с ' + tasks.length + ' задачами и их вложениями? Это нельзя отменить.'
-      : 'Удалить пустую доску «' + board.name + '»? Это нельзя отменить.';
-    if (!await confirmDialog('Удалить доску', msg)) return false;
-    // A board change or task editor may have started while the dialog was open.
-    if (state.boards.length <= 1 || !getBoard(id) || state.activeBoardId !== id ||
-        savingTask || switchingBoard || importInProgress || $('#taskModal').classList.contains('open')) {
-      showToast('Состояние доски изменилось. Повторите удаление.'); return false;
-    }
-    const nextBoards = state.boards.filter(b => b.id !== id);
-    const nextActiveId = nextBoards[0].id;
-    await dbDeleteBoard(id, nextBoards, nextActiveId);
-    state.boards = nextBoards;
-    delete state._tasksByBoard[id];
-    state.activeBoardId = nextActiveId;
-    if ($('#settingsModal').classList.contains('open')) closeModal('settingsModal');
-    applyActiveBoard();
-    renderBoard();
-    saveUIState();
-    notifyOtherTabs();
-    showToast('Доска удалена');
-    return true;
-  } catch (e) {
-    showToast('Ошибка удаления: ' + e.message);
-    return false;
-  } finally {
-    deletingBoard = false;
-  }
+async function removeBoard(id) {
+  const remaining = state.boards.filter(board => board.id !== id);
+  const nextId = remaining[0].id;
+  await dbDeleteBoard(id, remaining, nextId, undoMediaIds);
+  state.boards = remaining;
+  forgetTaskBoard(id);
+  state.activeBoardId = nextId;
+  applyActiveBoard();
+}
+
+async function saveBoardLayout(boardId, name, columns) {
+  const board = getBoard(boardId);
+  const allowed = new Set(columns.map(column => column.id));
+  const updates = tasksOnBoard(boardId)
+    .filter(task => !allowed.has(task.columnId))
+    .map(task => applyColumnChange(task, columns[0].id));
+  const replaced = { ...board, name, columns };
+  const boards = state.boards.map(item => item === board ? replaced : item);
+  await dbSaveBoardAndTasks(boards, boardId, updates);
+  state.boards = state.boards.map(item => item.id === boardId ? replaced : item);
+  updateCommittedBoardTasks(boardId, updates);
+  if (state.activeBoardId === boardId) applyActiveBoard();
 }
 
 // ============================================================
@@ -318,240 +300,31 @@ function formatDate(iso) {
   return d.getFullYear() === new Date().getFullYear() ? base : `${base} ${d.getFullYear()}`;
 }
 
-// ============================================================
-// INDEXEDDB
-// ============================================================
-function openDB() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const d = req.result;
-      if (!d.objectStoreNames.contains(STORE_TASKS)) {
-        const st = d.createObjectStore(STORE_TASKS, { keyPath: 'id' });
-        st.createIndex('columnId', 'columnId');
-      }
-      if (!d.objectStoreNames.contains(STORE_SETTINGS)) d.createObjectStore(STORE_SETTINGS, { keyPath: 'key' });
-      if (!d.objectStoreNames.contains(STORE_MEDIA)) d.createObjectStore(STORE_MEDIA);
-    };
-    req.onsuccess = () => {
-      const d = req.result;
-      d.onversionchange = () => { d.close(); showToast('База обновлена в другой вкладке. Перезагрузите страницу.'); };
-      resolve(d);
-    };
-    req.onerror = () => reject(req.error);
-    req.onblocked = () => reject(new Error('База заблокирована. Закройте другие вкладки.'));
-  });
-}
-function wrapTxError(e) {
-  if (!e) return new Error('Неизвестная ошибка БД');
-  if (e.name === 'QuotaExceededError' || (e.inner && e.inner.name === 'QuotaExceededError'))
-    return new Error('Хранилище переполнено. Удалите старые вложения или очистите доску.');
-  if (e.name === 'AbortError') return new Error('Транзакция отменена');
-  return e;
-}
-async function dbGetAllTasks() {
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_TASKS, 'readonly');
-    const req = tx.objectStore(STORE_TASKS).getAll();
-    req.onsuccess = () => res(req.result);
-    req.onerror = () => rej(wrapTxError(req.error));
-  });
-}
-async function dbPutTask(task) {
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_TASKS, 'readwrite');
-    tx.objectStore(STORE_TASKS).put(task);
-    tx.oncomplete = () => res();
-    tx.onerror = () => rej(wrapTxError(tx.error));
-    tx.onabort = () => rej(wrapTxError(tx.error));
-  });
-}
-async function dbPutTasks(tasks) {
-  if (!tasks.length) return;
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_TASKS, 'readwrite');
-    const st = tx.objectStore(STORE_TASKS);
-    tasks.forEach(t => st.put(t));
-    tx.oncomplete = () => res();
-    tx.onerror = () => rej(wrapTxError(tx.error));
-    tx.onabort = () => rej(wrapTxError(tx.error));
-  });
-}
-async function dbDeleteTask(id) {
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_TASKS, 'readwrite');
-    tx.objectStore(STORE_TASKS).delete(id);
-    tx.oncomplete = () => res();
-    tx.onerror = tx.onabort = () => rej(wrapTxError(tx.error));
-  });
-}
-async function dbDeleteTasks(ids) {
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_TASKS, 'readwrite');
-    ids.forEach(id => tx.objectStore(STORE_TASKS).delete(id));
-    tx.oncomplete = () => res();
-    tx.onerror = tx.onabort = () => rej(wrapTxError(tx.error));
-  });
-}
-async function dbDeleteBoard(boardId, nextBoards, nextActiveBoardId) {
-  return new Promise((res, rej) => {
-    const tx = db.transaction([STORE_TASKS, STORE_SETTINGS, STORE_MEDIA], 'readwrite');
-    const taskStore = tx.objectStore(STORE_TASKS);
-    const settingsStore = tx.objectStore(STORE_SETTINGS);
-    const mediaStore = tx.objectStore(STORE_MEDIA);
-    let failure = null;
-    // Only resolve or reject once IndexedDB confirms commit or rollback.
-    tx.oncomplete = () => res();
-    tx.onerror = event => { if (!failure) failure = event.target?.error || tx.error; };
-    tx.onabort = () => rej(wrapTxError(failure || tx.error || new Error('Транзакция отменена')));
-    try {
-      const req = taskStore.getAll();
-      req.onerror = () => { if (!failure) failure = req.error || tx.error; };
-      req.onsuccess = () => {
-        try {
-          const removedMedia = new Set();
-          const remainingMedia = new Set();
-          const mediaIds = task => {
-            const ids = Array.isArray(task.files) ? task.files.map(f => f && f.id) : [];
-            if (typeof task.mediaId === 'string') ids.push(task.mediaId);
-            return ids.filter(id => typeof id === 'string' && id);
-          };
-          for (const task of req.result) {
-            const isDeleted = task.boardId === boardId;
-            for (const mediaId of mediaIds(task)) {
-              (isDeleted ? removedMedia : remainingMedia).add(mediaId);
-            }
-            if (isDeleted) taskStore.delete(task.id);
-          }
-          for (const mediaId of removedMedia) {
-            if (!remainingMedia.has(mediaId)) mediaStore.delete(mediaId);
-          }
-          settingsStore.put({ key: 'boards', value: nextBoards });
-          settingsStore.put({ key: 'activeBoardId', value: nextActiveBoardId });
-        } catch (e) {
-          failure = e;
-          try { tx.abort(); } catch (_) { rej(wrapTxError(e)); }
-        }
-      };
-    } catch (e) {
-      failure = e;
-      try { tx.abort(); } catch (_) { rej(wrapTxError(e)); }
-    }
-  });
+function undoMediaIds() {
+  return undoStack.flatMap(entry => entry.mediaIds || []);
 }
 
-async function dbGetSettings() {
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_SETTINGS, 'readonly');
-    const req = tx.objectStore(STORE_SETTINGS).getAll();
-    req.onsuccess = () => { const map = {}; req.result.forEach(r => map[r.key] = r.value); res(map); };
-    req.onerror = () => rej(wrapTxError(req.error));
-  });
-}
-async function dbPutSettingsBulk(entries) {
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_SETTINGS, 'readwrite');
-    const st = tx.objectStore(STORE_SETTINGS);
-    entries.forEach(([k, v]) => st.put({ key: k, value: v }));
-    tx.oncomplete = () => res();
-    tx.onerror = () => rej(wrapTxError(tx.error));
-    tx.onabort = () => rej(wrapTxError(tx.error));
-  });
-}
-async function dbClearActiveBoardTasks(boardId) {
-  const tasks = state._tasksByBoard[boardId] || [];
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_TASKS, 'readwrite');
-    const st = tx.objectStore(STORE_TASKS);
-    tasks.forEach(t => st.delete(t.id));
-    tx.oncomplete = () => res();
-    tx.onerror = tx.onabort = () => rej(wrapTxError(tx.error));
-  });
-}
-async function dbReplaceAll(plan) {
-  return new Promise((res, rej) => {
-    const tx = db.transaction([STORE_TASKS, STORE_SETTINGS, STORE_MEDIA], 'readwrite');
-    let failure = null;
-    // A request error fires before the transaction has finished rolling back.
-    // Preserve its cause, but only reject after onabort confirms rollback.
-    tx.oncomplete = () => res();
-    tx.onerror = event => {
-      if (!failure) failure = event.target?.error || tx.error;
-    };
-    tx.onabort = () => rej(wrapTxError(failure || tx.error));
-    try {
-      const ts = tx.objectStore(STORE_TASKS);
-      const ss = tx.objectStore(STORE_SETTINGS);
-      const ms = tx.objectStore(STORE_MEDIA);
-      ts.clear(); ss.clear(); ms.clear();
-      plan.tasks.forEach(t => ts.put(t));
-      ss.put({ key: 'boards', value: plan.boards });
-      ss.put({ key: 'activeBoardId', value: plan.activeBoardId });
-      if (plan.dayPlan) ss.put({ key: 'comrade_day_plan_v1', value: plan.dayPlan });
-      for (const [id, m] of Object.entries(plan.media)) {
-        ms.put({ full: m.full, thumb: m.thumb, type: m.type }, id);
-      }
-    } catch (e) {
-      failure = e;
-      try { tx.abort(); } catch (_) { rej(wrapTxError(e)); }
-    }
-  });
-}
-async function mediaPut(id, blob, thumb, type) {
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_MEDIA, 'readwrite');
-    tx.objectStore(STORE_MEDIA).put({ full: blob, thumb, type }, id);
-    tx.oncomplete = () => res();
-    tx.onerror = () => rej(wrapTxError(tx.error));
-    tx.onabort = () => rej(wrapTxError(tx.error));
-  });
-}
-async function mediaGet(id) {
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_MEDIA, 'readonly');
-    const req = tx.objectStore(STORE_MEDIA).get(id);
-    req.onsuccess = () => res(req.result || null);
-    req.onerror = () => rej(wrapTxError(req.error));
-  });
-}
-async function mediaDelete(id) {
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_MEDIA, 'readwrite');
-    tx.objectStore(STORE_MEDIA).delete(id);
-    tx.oncomplete = () => res();
-    tx.onerror = () => rej(wrapTxError(tx.error));
-  });
-}
-async function mediaGetAllKeys() {
-  return new Promise((res, rej) => {
-    const tx = db.transaction(STORE_MEDIA, 'readonly');
-    const req = tx.objectStore(STORE_MEDIA).getAllKeys();
-    req.onsuccess = () => res(req.result);
-    req.onerror = () => rej(wrapTxError(req.error));
-  });
-}
-async function mediaCleanupOrphans() {
-  try {
-    if (document.querySelector('.modal.open') || drag) return;
-    const keys = await mediaGetAllKeys();
-    const used = new Set();
-    Object.values(state._tasksByBoard).forEach(arr => arr.forEach(t => t.files.forEach(f => used.add(f.id))));
-    for (const k of keys) if (!used.has(k) && !pendingMediaDeletes.has(k)) await mediaDelete(k);
-  } catch (e) { console.warn('mediaCleanupOrphans', e); }
-}
+const dueMediaDeletes = new Set();
+let mediaDeleteTimer = null;
 function scheduleMediaDelete(mediaId, delay = UNDO_TTL) {
   if (!mediaId) return;
-  const existing = pendingMediaDeletes.get(mediaId);
-  if (existing) clearTimeout(existing);
-  const t = setTimeout(async () => {
+  cancelMediaDelete(mediaId);
+  const t = setTimeout(() => {
     pendingMediaDeletes.delete(mediaId);
     thumbCache.delete(mediaId);
-    try { await mediaDelete(mediaId); } catch (_) {}
+    dueMediaDeletes.add(mediaId);
+    if (mediaDeleteTimer == null) mediaDeleteTimer = setTimeout(() => {
+      mediaDeleteTimer = null;
+      const ids = [...dueMediaDeletes];
+      dueMediaDeletes.clear();
+      void mediaDeleteUnreferenced(ids, undoMediaIds).catch(() => {});
+    }, 0);
   }, delay);
   pendingMediaDeletes.set(mediaId, t);
 }
 function cancelMediaDelete(mediaId) {
   if (!mediaId) return;
+  dueMediaDeletes.delete(mediaId);
   const t = pendingMediaDeletes.get(mediaId);
   if (t) { clearTimeout(t); pendingMediaDeletes.delete(mediaId); }
 }
@@ -564,37 +337,28 @@ function pushUndo(op) {
   undoStack.push(entry);
   const now = Date.now();
   for (let i = undoStack.length - 1; i >= 0; i--) {
-    if (undoStack[i].expiresAt <= now) {
+    if (!undoStack[i].restoring && undoStack[i].expiresAt <= now) {
       const exp = undoStack.splice(i, 1)[0];
       try { exp.onExpire?.(); } catch (_) {}
     }
   }
   return entry.id;
 }
-function consumeUndo(id) {
-  const idx = undoStack.findIndex(op => op.id === id);
-  if (idx === -1) return null;
-  return undoStack.splice(idx, 1)[0];
-}
-
-// ============================================================
-// CROSS-TAB SYNC
-// ============================================================
-function notifyOtherTabs() { if (broadcast) broadcast.postMessage({ type: 'changed', at: Date.now() }); }
-let syncReloadTimer = null;
-function setupBroadcast() {
-  if (!broadcast) return;
-  broadcast.onmessage = () => {
-    clearTimeout(syncReloadTimer);
-    if (document.querySelector('.modal.open') || drag) {
-      syncReloadTimer = setTimeout(() => broadcast.onmessage && broadcast.onmessage({}), 1500);
-      return;
+async function restoreUndo(id) {
+  const entry = undoStack.find(op => op.id === id);
+  if (!entry || entry.restoring) return;
+  if (entry.expiresAt <= Date.now()) {
+    undoStack.splice(undoStack.indexOf(entry), 1);
+    entry.onExpire?.();
+    return;
+  }
+  entry.restoring = true;
+  try {
+    if (await entry.restore()) {
+      const index = undoStack.indexOf(entry);
+      if (index !== -1) undoStack.splice(index, 1);
     }
-    syncReloadTimer = setTimeout(async () => {
-      try { await reloadFromDb(); }
-      catch (e) { console.warn('[sync] reload failed', e); }
-    }, 200);
-  };
+  } finally { entry.restoring = false; }
 }
 
 // ============================================================
@@ -662,6 +426,7 @@ function sanitizeTask(t) {
     tags: Array.isArray(t.tags) ? t.tags.map(String).filter(Boolean) : [],
     priority: PRIORITY_LABELS[t.priority] ? t.priority : 'none',
     deadline: typeof t.deadline === 'string' ? t.deadline : (typeof t.dueDate === 'string' ? t.dueDate : ''),
+    ...(/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t.reminderTime) ? { reminderTime: t.reminderTime } : {}),
     parentId: typeof t.parentId === 'string' ? t.parentId : '',
     files: Array.isArray(t.files)
       ? t.files.filter(f => f && typeof f.id === 'string').map(f => ({ id: f.id, name: String(f.name || 'Файл'), type: String(f.type || ''), size: +f.size || 0, ...(resultIds.has(f.resultId) ? { resultId: f.resultId } : {}), ...(+f.dur ? { dur: +f.dur } : {}), ...(Array.isArray(f.peaks) ? { peaks: f.peaks.slice(0, 96).map(n => Math.max(0, Math.min(100, +n || 0))) } : {}) }))
@@ -745,8 +510,7 @@ function rebucket(allTasks, boards, activeBoardId) {
   state.boards = boards;
   state.activeBoardId = activeBoardId;
 
-  const byId = {};
-  boards.forEach(b => { byId[b.id] = []; });
+  const byId = new Map(boards.map(board => [board.id, []]));
   const fallback = boards[0].id;
   const toFix = [];
 
@@ -758,91 +522,86 @@ function rebucket(allTasks, boards, activeBoardId) {
     seen.add(t.id);
 
     let bid = t.boardId;
-    if (!bid || !byId[bid]) {
+    if (!bid || !byId.has(bid)) {
       bid = fallback;
       t.boardId = bid;
       toFix.push(t);
     }
-    byId[bid].push(t);
+    byId.get(bid).push(t);
     if (raw.mediaId && !Array.isArray(raw.files) && !toFix.includes(t)) toFix.push(t);
   }
 
-  boards.forEach(b => toFix.push(...normalizeTree(byId[b.id])));
-  state._tasksByBoard = byId;
+  boards.forEach(b => toFix.push(...normalizeTree(byId.get(b.id))));
+  publishBoardTaskLists(byId);
   return toFix;
 }
 
 async function loadData() {
-  try {
-    const rawTasks = await dbGetAllTasks();
-    const settings = await dbGetSettings();
+  const rawTasks = await dbGetAllTasks();
+  const settings = await dbGetSettings();
 
-    let boards = [];
-    if (Array.isArray(settings.boards) && settings.boards.length) {
-      boards = settings.boards.map(sanitizeBoard);
-    } else if (settings.boardName || settings.columns) {
-      boards = [sanitizeBoard({
-        id: 'board_main',
-        name: settings.boardName || 'Моя доска',
-        columns: Array.isArray(settings.columns) && settings.columns.length
-          ? settings.columns : DEFAULT_COLUMNS()
-      })];
-    } else {
-      boards = [sanitizeBoard({ id: 'board_main', name: 'Моя доска' })];
-    }
-
-    if (rawTasks.length === 0) {
-      const legacy = tryLoadLegacyTasks();
-      if (legacy && legacy.length) {
-        const fallbackBoard = boards[0];
-        legacy.forEach((t, i) => {
-          if (!t || typeof t !== 'object') return;
-          rawTasks.push({
-            ...t,
-            id: t.id || generateId(),
-            boardId: fallbackBoard.id,
-            columnId: mapLegacyColumn(t.colId || t.columnId, fallbackBoard.columns),
-            order: typeof t.order === 'number' ? t.order : i
-          });
-        });
-      }
-    }
-
-    let activeId = settings.activeBoardId;
-    if (!activeId || !boards.some(b => b.id === activeId)) activeId = boards[0].id;
-
-    const toFix = rebucket(rawTasks, boards, activeId);
-    if (toFix.length) {
-      try { await dbPutTasks(toFix); } catch (e) { console.warn('orphans', e); }
-    }
-
-    const colFix = [];
-    for (const b of state.boards) {
-      const validCols = new Set(b.columns.map(c => c.id));
-      for (const t of state._tasksByBoard[b.id]) {
-        if (!validCols.has(t.columnId)) {
-          t.columnId = b.columns[0].id;
-          t.updatedAt = Date.now();
-          colFix.push(t);
-        }
-      }
-    }
-    if (colFix.length) {
-      try { await dbPutTasks(colFix); } catch (e) { console.warn(e); }
-    }
-
-    if (!Array.isArray(settings.boards) || !settings.boards.length) {
-      await dbPutSettingsBulk([
-        ['boards', state.boards],
-        ['activeBoardId', state.activeBoardId]
-      ]);
-    }
-
-    applyActiveBoard();
-  } catch (e) {
-    console.error('loadData', e);
-    showToast('Не удалось загрузить данные: ' + (e.message || ''));
+  let boards = [];
+  if (Array.isArray(settings.boards) && settings.boards.length) {
+    boards = settings.boards.map(sanitizeBoard);
+  } else if (settings.boardName || settings.columns) {
+    boards = [sanitizeBoard({
+      id: 'board_main',
+      name: settings.boardName || 'Моя доска',
+      columns: Array.isArray(settings.columns) && settings.columns.length
+        ? settings.columns : DEFAULT_COLUMNS()
+    })];
+  } else {
+    boards = [sanitizeBoard({ id: 'board_main', name: 'Моя доска' })];
   }
+
+  if (rawTasks.length === 0 && !settings.p19_zip_imported) {
+    const legacy = tryLoadLegacyTasks();
+    if (legacy && legacy.length) {
+      const fallbackBoard = boards[0];
+      legacy.forEach((t, i) => {
+        if (!t || typeof t !== 'object') return;
+        rawTasks.push({
+          ...t,
+          id: t.id || generateId(),
+          boardId: fallbackBoard.id,
+          columnId: mapLegacyColumn(t.colId || t.columnId, fallbackBoard.columns),
+          order: typeof t.order === 'number' ? t.order : i
+        });
+      });
+    }
+  }
+
+  let activeId = settings.activeBoardId;
+  if (!activeId || !boards.some(b => b.id === activeId)) activeId = boards[0].id;
+
+  const toFix = rebucket(rawTasks, boards, activeId);
+  if (toFix.length) {
+    try { await dbPutTasks(toFix); } catch (e) { console.warn('orphans', e); }
+  }
+
+  const colFix = [];
+  for (const b of state.boards) {
+    const validCols = new Set(b.columns.map(c => c.id));
+    for (const t of tasksOnBoard(b.id)) {
+      if (!validCols.has(t.columnId)) {
+        t.columnId = b.columns[0].id;
+        t.updatedAt = Date.now();
+        colFix.push(t);
+      }
+    }
+  }
+  if (colFix.length) {
+    try { await dbPutTasks(colFix); } catch (e) { console.warn(e); }
+  }
+
+  if (!Array.isArray(settings.boards) || !settings.boards.length) {
+    await dbPutSettingsBulk([
+      ['boards', state.boards],
+      ['activeBoardId', state.activeBoardId]
+    ]);
+  }
+
+  applyActiveBoard();
 }
 
 async function reloadFromDb() {
@@ -857,8 +616,6 @@ async function reloadFromDb() {
 
   rebucket(rawTasks, boards, activeId);
   applyActiveBoard();
-  thumbCache.clear();
-  renderBoard();
 }
 
 // ============================================================

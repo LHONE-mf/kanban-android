@@ -4,29 +4,29 @@
 async function deleteTask(taskId) {
   const root = state.tasks.find(t => t.id === taskId);
   if (!root) return;
+  const boardId = state.activeBoardId;
   const rootBeforeRemoval = root.parentId ? taskRootForCollection(root) : null;
   const gone = [root, ...subtree(taskId)], ids = new Set(gone.map(t => t.id));
-  try { await dbDeleteTasks([...ids]); }
+  try { await removeBoardTasks(boardId, ids); }
   catch (e) { showToast('Не удалось удалить: ' + e.message); return; }
-  const kept = state.tasks.filter(t => !ids.has(t.id));
-  state.tasks.length = 0; state.tasks.push(...kept);
   const files = gone.flatMap(t => t.files);
   const undoId = pushUndo({
+    mediaIds: files.map(f => f.id),
     onExpire: () => files.forEach(f => scheduleMediaDelete(f.id, 0)),
     restore: async () => {
       if (root.boardId && root.boardId !== state.activeBoardId) await switchBoard(root.boardId);
       files.forEach(f => cancelMediaDelete(f.id));
-      try { await dbPutTasks(gone); }
+      try { await restoreBoardTasks(boardId, gone); }
       catch (e) { showToast('Не удалось восстановить: ' + e.message); return false; }
-      (state._tasksByBoard[root.boardId] || state.tasks).push(...gone);
-      notifyOtherTabs(); renderTaskCollectionChange(root, false);
+      notifyOtherTabs();
+      if (state.activeBoardId === boardId) renderTaskCollectionChange(root, false);
       return true;
     }
   });
-  notifyOtherTabs(); renderTaskCollectionChange(root, true, rootBeforeRemoval);
-  showToast(`Удалено: «${truncate(root.title, 40)}»${gone.length > 1 ? ` и ещё ${gone.length - 1}` : ''}`, 'Вернуть', async () => {
-    const op = consumeUndo(undoId);
-    if (op) await op.restore();
+  notifyOtherTabs();
+  if (state.activeBoardId === boardId) renderTaskCollectionChange(root, true, rootBeforeRemoval);
+  showToast(`Удалено: «${truncate(root.title, 40)}»${gone.length > 1 ? ` и ещё ${gone.length - 1}` : ''}`, 'Вернуть', () => {
+    if (!importInProgress) return restoreUndo(undoId);
   }, 5000);
 }
 
@@ -38,7 +38,8 @@ function captureModalSnapshot() {
     title: $('#taskTitle').value, desc: $('#taskDesc').value, tags: $('#taskTags').value,
     deadline: $('#taskDeadline').value, priority: editingPriority, checklist: tempChecklist,
     results: tempResults,
-    parent: $('#taskParent').value, files: tempFiles.map(f => [f.id, f.name, f.resultId || '']), nf: newFiles.map(f => [f._name || f.name, f.size, f._resultId || ''])
+    parent: $('#taskParent').value, files: tempFiles.map(f => [f.id, f.name, f.resultId || '']), nf: newFiles.map(f => [f._name || f.name, f.size, f._resultId || '']),
+    reminder: globalThis.KanbanTaskReminders && $('#taskReminderEnabled').checked ? $('#taskReminderTime').value : ''
   });
 }
 function openTaskModal(taskId = null, columnId = null, opts = {}) {
@@ -58,6 +59,7 @@ function openTaskModal(taskId = null, columnId = null, opts = {}) {
   const colIdEl = $('#taskColumnId');
   const fileInput = $('#taskFile');
   const deleteBtn = $('#deleteTaskBtn');
+  let reminder = '';
 
   titleEl.value = ''; descEl.value = ''; deadlineEl.value = ''; tagsEl.value = '';
   fileInput.value = '';
@@ -74,6 +76,7 @@ function openTaskModal(taskId = null, columnId = null, opts = {}) {
     tempChecklist = task.checklist.map(c => ({ ...c })); renderChecklistUI();
     tempFiles = task.files.map(f => ({ ...f }));
     tempResults = (task.results || []).map(r => ({ ...r }));
+    reminder = task.reminderTime || '';
     fillParentSelect(task, task.columnId);
     renderNestedNodes(task.id);
     deleteBtn.style.display = 'inline-flex';
@@ -89,11 +92,21 @@ function openTaskModal(taskId = null, columnId = null, opts = {}) {
     $('#dupTaskBtn').style.display = 'none';
   }
 
+  if (globalThis.KanbanTaskReminders) {
+    const enabled = $('#taskReminderEnabled'), time = $('#taskReminderTime');
+    $('#taskReminderField').hidden = false;
+    enabled.checked = !!reminder;
+    time.value = reminder || '09:00';
+    enabled.onchange = () => { time.hidden = !enabled.checked; };
+    enabled.onchange();
+  }
+
   renderTaskResults();
   renderFiles();
   $('#addTaskResultBtn').onclick = addTaskResult;
   modalInitialSnapshot = captureModalSnapshot();
   modal.classList.add('open');
+  if (typeof refreshVoiceDrafts === 'function') refreshVoiceDrafts();
   setTimeout(() => {
     if (opts.results) {
       $('#taskResultsField').scrollIntoView({ block: 'start' });
@@ -126,7 +139,7 @@ function renderTaskResults() {
     remove.textContent = 'Удалить';
     remove.setAttribute('aria-label', 'Удалить результат ' + (index + 1));
     remove.onclick = () => {
-      if (savingTask || rec.mr || rec.starting || rec.finishing) return;
+      if (savingTask || rec.id) return;
       tempResults.splice(index, 1);
       tempFiles = tempFiles.filter(f => f.resultId !== entry.id);
       newFiles = newFiles.filter(f => f._resultId !== entry.id);
@@ -175,7 +188,7 @@ function renderTaskResults() {
   }
 }
 function addTaskResult() {
-  if (savingTask || rec.mr || rec.starting || rec.finishing) return;
+  if (savingTask || rec.id) return;
   const now = Date.now();
   tempResults.push({ id: 'result_' + generateId(), text: '', createdAt: now, updatedAt: now });
   renderTaskResults();
@@ -288,18 +301,25 @@ function renderFiles() {
 }
 async function storeFile(file) {
   let blob = file, thumb = null, type = file.type || 'application/octet-stream';
-  if (/^image\/(jpeg|png|webp|heic|heif)$/.test(type)) {
-    try { blob = await compressImage(file, IMG_MAX_DIM, IMG_QUALITY); type = blob.type; } catch (_) { blob = file; }
+  const processablePhoto = /^image\/(jpeg|png|webp|heic|heif)$/.test(type);
+  const nativePhoto = processablePhoto && globalThis.KanbanMedia?.postMessage && globalThis.crypto?.randomUUID;
+  if (nativePhoto) {
+    try { ({ blob, thumb } = await processNativePhoto(file)); type = blob.type; } catch (_) {}
+  } else {
+    if (processablePhoto) {
+      try { blob = await compressImage(file, IMG_MAX_DIM, IMG_QUALITY); type = blob.type; } catch (_) {}
+    }
+    if (type.startsWith('image/')) { try { thumb = await generateThumb(blob, IMG_THUMB_DIM, 0.78); } catch (_) {} }
   }
-  if (type.startsWith('image/')) { try { thumb = await generateThumb(blob, IMG_THUMB_DIM, 0.78); } catch (_) {} }
   // Decode audio before storing: a decoder error must not create orphaned media.
   const meta = type.startsWith('audio/') ? await prepAudio(file) : null;
-  const id = 'm_' + generateId();
+  const id = file._voiceDraft ? 'm_voice_' + file._voiceDraft : 'm_' + generateId();
   await mediaPut(id, blob, thumb, type);
   const originalName = file._name || file.name || 'Файл';
-  // An encoded WebP must not retain a misleading .png/.heic extension.
-  const name = blob !== file && type === 'image/webp' && !/\.webp$/i.test(originalName)
-    ? originalName.replace(/\.[^./]+$/, '') + '.webp' : originalName;
+  const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif' }[type];
+  const name = type !== file.type && extension && !(type === 'image/jpeg' && /\.jpe?g$/i.test(originalName)) &&
+    !originalName.toLowerCase().endsWith('.' + extension)
+    ? originalName.replace(/\.[^./]+$/, '') + '.' + extension : originalName;
   return { id, name, type, size: blob.size, ...(file._resultId ? { resultId: file._resultId } : {}), ...(meta && meta.dur ? { dur: meta.dur } : {}), ...(meta && meta.peaks ? { peaks: meta.peaks } : {}) };
 }
 async function editAttachmentExternally(f) {
@@ -333,14 +353,11 @@ window.kanbanExternalEditResult = async function(payload) {
     if (!file) throw new Error('Вложение больше не существует');
     const blob = new Blob([bytes], { type: file.type || previous.type });
     await mediaPut(data.id, blob, previous.thumb || null, file.type || previous.type);
+    const boardId = state.activeBoardId;
     const touched = state.tasks.filter(t => (t.files || []).some(f => f.id === data.id));
-    for (const task of touched) {
-      const updated = { ...task, files: task.files.map(f =>
-        f.id === data.id ? { ...f, size: blob.size } : f) };
-      await dbPutTask(updated);
-      const idx = state.tasks.findIndex(t => t.id === task.id);
-      if (idx !== -1) state.tasks[idx] = updated;
-    }
+    if (touched.length) await updateBoardTasks(boardId, touched.map(task => ({
+      ...task, files: task.files.map(f => f.id === data.id ? { ...f, size: blob.size } : f)
+    })));
     tempFiles.filter(f => f.id === data.id).forEach(f => { f.size = blob.size; });
     renderFiles();
     notifyOtherTabs();
@@ -422,7 +439,8 @@ function openFileViaAndroid(blob, file) {
 }
 async function openFile(f, title) {
   if (/^(image|video)\//.test(f.type)) {
-    const galleryFiles = tempFiles.some(file => file.id === f.id) ? tempFiles : [f];
+    const galleryFiles = tempFiles.some(file => file.id === f.id)
+      ? tempFiles.filter(file => (file.resultId || '') === (f.resultId || '')) : [f];
     return openLightbox({ title, files: galleryFiles }, f);
   }
   const m = await mediaGet(f.id).catch(() => null);
@@ -465,14 +483,21 @@ async function _saveTask() {
   if (parentId && !par) { showToast('Родитель не найден'); return; }
   const columnId = par ? par.columnId : pv.slice(4);
   const existing = editingTaskId ? state.tasks.find(t => t.id === editingTaskId) : null;
+  let reminderTime = existing?.reminderTime || '';
+  if (globalThis.KanbanTaskReminders) {
+    reminderTime = $('#taskReminderEnabled').checked ? $('#taskReminderTime').value : '';
+    if ($('#taskReminderEnabled').checked && (!deadline || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(reminderTime))) {
+      showToast('Укажите срок и время напоминания');
+      return;
+    }
+  }
 
   if (rec.starting) { showToast('Дождитесь доступа к микрофону'); return; }
-  if (rec.mr) await recStop();
-  else if (rec.finishing) await rec.done;
+  if (rec.id && !(await recStop())) return;
   const stored = [];
   try { for (const f of newFiles) stored.push(await storeFile(f)); }
   catch (e) {
-    await Promise.all(stored.map(x => mediaDelete(x.id).catch(() => {})));
+    if (stored.length) await mediaDeleteUnreferenced(stored.map(x => x.id), undoMediaIds).catch(() => {});
     showToast('Не удалось сохранить файл: ' + (e.message || e)); return;
   }
   const files = [...tempFiles, ...stored];
@@ -485,6 +510,7 @@ async function _saveTask() {
     columnId, parentId, title, desc: $('#taskDesc').value.trim(),
     tags: $('#taskTags').value.split(',').map(t => t.trim()).filter(Boolean),
     priority: editingPriority, deadline, files,
+    ...(reminderTime ? { reminderTime } : {}),
     results: tempResults.filter(r => r.text.trim() || attachedResults.has(r.id)).map(r => ({ ...r, text: r.text.trim() })),
     checklist: tempChecklist.map(c => ({ id: c.id, text: c.text.trim(), checked: !!c.checked })).filter(c => c.text),
     order: !moved ? existing.order : (sib.length ? Math.min(...sib.map(t => t.order ?? 0)) - 1 : 0),
@@ -495,20 +521,16 @@ async function _saveTask() {
   const descendants = existing
     ? subtree(existing.id).filter(t => t.columnId !== columnId).map(t => applyColumnChange(t, columnId))
     : [];
-  try { await dbPutTasks([candidate, ...descendants]); }
+  try { await saveTaskEdit(candidate, descendants); }
   catch (e) {
-    await Promise.all(stored.map(x => mediaDelete(x.id).catch(() => {})));
+    if (stored.length) await mediaDeleteUnreferenced(stored.map(x => x.id), undoMediaIds).catch(() => {});
     showToast('Не удалось сохранить: ' + e.message, null, null, 5000); return;
   }
+  for (const file of newFiles) if (file._voiceDraft) forgetVoiceDraft(file._voiceDraft);
 
-  const idx = existing ? state.tasks.findIndex(t => t.id === candidate.id) : -1;
-  if (idx > -1) state.tasks[idx] = candidate; else state.tasks.push(candidate);
-  for (const child of descendants) {
-    const childIdx = state.tasks.findIndex(t => t.id === child.id);
-    if (childIdx !== -1) state.tasks[childIdx] = child;
-  }
   if (existing) existing.files.filter(f => !files.some(x => x.id === f.id)).forEach(f => scheduleMediaDelete(f.id));
   closeModal('taskModal'); notifyOtherTabs();
+  if (globalThis.KanbanTaskReminders && reminderTime && reminderTime !== existing?.reminderTime) queueTaskReminders(true);
   if (existing && !existing.parentId && !candidate.parentId &&
       existing.columnId !== candidate.columnId)
     renderMovedTaskColumns([existing.columnId, candidate.columnId], [candidate.id]);
@@ -517,11 +539,13 @@ async function _saveTask() {
   if (existing && typeof offerTaskResult === 'function') offerTaskResult(candidate.id, existing.columnId);
 }
 
-function isModalDirty() { return modalInitialSnapshot !== null && (!!rec.mr || !!rec.starting || !!rec.finishing || modalInitialSnapshot !== captureModalSnapshot()); }
+function isModalDirty() { return modalInitialSnapshot !== null && (!!rec.id || modalInitialSnapshot !== captureModalSnapshot()); }
 async function tryCloseTaskModal() {
   if (savingTask) { showToast('Дождитесь сохранения задачи'); return; }
   if (isModalDirty()) {
-    const ok = await confirmDialog('Закрыть без сохранения?', 'Введённые изменения будут потеряны.');
+    const hasVoice = !!rec.id || newFiles.some(file => file._voiceDraft);
+    const message = hasVoice ? 'Изменения задачи не сохранятся. Завершённые голосовые черновики можно восстановить в этой карточке (для новой задачи — на той же доске).' : 'Введённые изменения будут потеряны.';
+    const ok = await confirmDialog('Закрыть без сохранения?', message);
     if (!ok) return;
   }
   closeModal('taskModal');
@@ -534,7 +558,7 @@ function closeModal(id) {
     lastFocusBeforeModal = null;
   }
   if (id === 'taskModal') {
-    recAbort(); apStop('modal');
+    recAbort(false); apStop('modal');
     $('#mediaPreview').querySelectorAll('[data-preview-url]').forEach(el => revokeTrackedURL(el.dataset.previewUrl));
     modalInitialSnapshot = null;
   }
@@ -556,10 +580,14 @@ async function duplicateTask(taskId) {
     order: maxOrder + 1, createdAt: Date.now(), updatedAt: Date.now(),
     boardId: src.boardId || state.activeBoardId
   };
-  try { await dbPutTask(copy); }
+  delete copy.reminderTime;
+  try { await addBoardTask(copy); }
   catch (e) { await discardCopies(); showToast('Не удалось дублировать: ' + e.message); return; }
-  state.tasks.push(copy);
-  closeModal('taskModal'); notifyOtherTabs(); renderTaskCollectionChange(copy, false);
+  notifyOtherTabs();
+  if (state.activeBoardId === copy.boardId) {
+    closeModal('taskModal');
+    renderTaskCollectionChange(copy, false);
+  }
   showToast('Задача продублирована');
 }
 

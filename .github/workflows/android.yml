@@ -203,6 +203,14 @@ jobs:
             cat "$RUNNER_TEMP/p19-instrumentation.log"
             grep -Fq 'P19 Android SQLite, voice drafts, ZIP and photo checks passed' "$RUNNER_TEMP/p19-instrumentation.log"
             grep -Fq 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/p19-instrumentation.log"
+      - name: Upload P19 acceptance APK after upgrade checks
+        if: github.event_name == 'pull_request' && github.head_ref == 'audit/phase2-p19'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kanban-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         if: ${{ (github.event_name == 'workflow_dispatch' && inputs.upload_apk) ||
           (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'audit/')) }}

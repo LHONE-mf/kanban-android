@@ -63,10 +63,12 @@ function fixture(reject) {
     createdAt:1733000500000,ms:1500,size:audioBlob.size,peaks:[20,40]};
   env.recStart('r1');
   const first=commands.at(-1).id;
-  assert.deepEqual(commands.at(-1), { id:first,type:'start',board:'board',task:'task',result:'r1' });
+  assert.deepEqual(commands.at(-1), { id:first,type:'start',board:'board',task:'task',result:'r1',input:'auto',profile:'standard' });
   assert.equal(env.recordState.starting,true);
   send(first,'started');
   assert.equal(env.recordState.active,true);
+  send(first,'input',{device:'телефон',source:'MIC',mismatch:true});
+  assert.match(nodes.get('#recSourceStatus').textContent,/телефон.*MIC.*недоступен/);
   env.recPause();assert.equal(commands.at(-1).type,'pause');
   const stop=env.recStop();
   assert.equal(commands.at(-1).type,'stop');
@@ -78,8 +80,10 @@ function fixture(reject) {
   assert.equal(files[0]._meta.dur,1.5);
   assert.equal(files[0]._voiceDraft,draftId);
   assert.equal(commands.at(-1).type,'ack');
+  nodes.get('#recInput').value='headset'; nodes.get('#recProfile').value='raw';
   env.recStart('r1');
   const second=commands.at(-1).id;
+  assert.equal(commands.at(-1).input,'headset'); assert.equal(commands.at(-1).profile,'raw');
   send(second,'started');
   failFetch=true;
   const failing=env.recStop();send(second,'ready',ready);
@@ -114,6 +118,29 @@ function fixture(reject) {
   assert.equal(await env.recordState.done, true);
   assert.equal(files[2]._resultId, 'r1');
   assert.equal(env.tempResults[0].id, 'r1', 'an unsaved result is reconstructed when recovering its recording');
+  // A new editor after a process restart must offer only its own durable draft.
+  files.length=0;
+  env.tempResults=[];
+  const element=()=>({children:[],hidden:false,append(...children){this.children.push(...children)},replaceChildren(){this.children=[]}});
+  const panel=element();
+  const oldLookup=env.$;
+  env.$=selector=>selector==='#recDrafts'?panel:oldLookup(selector);
+  env.document={createElement:element};
+  env.allBoardTasks=()=>[];
+  env.refreshVoiceDrafts();
+  const listId=commands.at(-1).id;
+  send(listId,'drafts',{items:[{...ready,task:'foreign'},{...ready}]});
+  assert.equal(panel.children.length,1);
+  assert.match(panel.children[0].children[0].textContent,/Восстановить/);
+  assert.match(nodes.get('#recDraftStatus').textContent,/несохранённые/);
+  panel.children[0].children[0].onclick();
+  const reopened=commands.at(-1).id;
+  assert.equal(commands.at(-1).type,'recover');
+  send(reopened,'ready',ready);
+  assert.equal(await env.recordState.done,true);
+  assert.equal(files.length,1);
+  assert.equal(files[0]._voiceDraft,draftId);
+  assert.equal(env.tempResults[0].id,'r1');
   console.log('Native voice: session identity, retry, cancel, result association and capture contract verified.');
 })().catch(e=>{console.error(e);process.exitCode=1});
 

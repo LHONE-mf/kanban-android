@@ -543,7 +543,9 @@ function isModalDirty() { return modalInitialSnapshot !== null && (!!rec.id || m
 async function tryCloseTaskModal() {
   if (savingTask) { showToast('Дождитесь сохранения задачи'); return; }
   if (isModalDirty()) {
-    const ok = await confirmDialog('Закрыть без сохранения?', 'Введённые изменения будут потеряны.');
+    const hasVoice = !!rec.id || newFiles.some(file => file._voiceDraft);
+    const message = hasVoice ? 'Изменения задачи не сохранятся. Завершённые голосовые черновики можно восстановить в этой карточке (для новой задачи — на той же доске).' : 'Введённые изменения будут потеряны.';
+    const ok = await confirmDialog('Закрыть без сохранения?', message);
     if (!ok) return;
   }
   closeModal('taskModal');

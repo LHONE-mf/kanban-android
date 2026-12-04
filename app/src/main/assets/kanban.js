@@ -2315,7 +2315,7 @@ function addTaskResult() {
 }
 function setPriorityChips(priority) {
   editingPriority = priority;
-  $$('#priorityChips .chip').forEach(chip => chip.classList.toggle('active', chip.dataset.priority === priority));
+  $('#priorityChips .chip').forEach(chip => chip.classList.toggle('active', chip.dataset.priority === priority));
 }
 function renderChecklistUI() {
   const container = $('#checklistItems');
@@ -2343,7 +2343,7 @@ function renderChecklistUI() {
 function addChecklistItem() {
   tempChecklist.push({ id: 'cl_' + generateId(), text: '', checked: false });
   renderChecklistUI();
-  const inputs = $$('#checklistItems input[type=text]');
+  const inputs = $('#checklistItems input[type=text]');
   if (inputs.length) inputs[inputs.length - 1].focus();
 }
 
@@ -2661,7 +2661,9 @@ function isModalDirty() { return modalInitialSnapshot !== null && (!!rec.id || m
 async function tryCloseTaskModal() {
   if (savingTask) { showToast('Дождитесь сохранения задачи'); return; }
   if (isModalDirty()) {
-    const ok = await confirmDialog('Закрыть без сохранения?', 'Введённые изменения будут потеряны.');
+    const hasVoice = !!rec.id || newFiles.some(file => file._voiceDraft);
+    const message = hasVoice ? 'Изменения задачи не сохранятся. Завершённые голосовые черновики можно восстановить в этой карточке (для новой задачи — на той же доске).' : 'Введённые изменения будут потеряны.';
+    const ok = await confirmDialog('Закрыть без сохранения?', message);
     if (!ok) return;
   }
   closeModal('taskModal');
@@ -5286,6 +5288,17 @@ function bindAudio() {
   $('#recStop').onclick = () => recStop();
   $('#recCancel').onclick = () => recAbort();
   $('#recPause').onclick = recPause;
+  for (const [selector, key, values] of [['#recInput', 'comrade_voice_input_v1', ['auto','phone','headset']], ['#recProfile', 'comrade_voice_profile_v1', ['standard','raw']]]) {
+    const control = $(selector);
+    if (!control) continue;
+    try { const saved = localStorage.getItem(key); if (values.includes(saved)) control.value = saved; } catch (_) {}
+    control.onchange = () => { try { localStorage.setItem(key, control.value); } catch (_) {} };
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !$('#taskModal').classList.contains('open')) return;
+    if (rec.id) voiceCommand(rec.id, 'resume-ui');
+    else refreshVoiceDrafts();
+  });
 }
 function voiceCommand(id, type, fields = {}) {
   try { window.KanbanVoice.postMessage(JSON.stringify({ id, type, ...fields })); return true; }
@@ -5296,6 +5309,8 @@ function refreshVoiceDrafts() {
   if (!panel || !window.KanbanVoice?.postMessage) return;
   panel.hidden = true;
   panel.replaceChildren();
+  const status = $('#recDraftStatus');
+  if (status) { status.hidden = true; status.textContent = ''; }
   if (!$('#taskModal').classList.contains('open')) return;
   const id = 'list_' + generateId();
   voiceDraftRequest = { id, editor: tempResults };
@@ -5308,7 +5323,9 @@ function showVoiceDrafts(event) {
   if (event.id !== voiceDraftRequest?.id || voiceDraftRequest.editor !== tempResults ||
       !$('#taskModal').classList.contains('open') || !Array.isArray(event.items)) return;
   const panel = $('#recDrafts');
-  const selected = new Set(newFiles.map(file => file._voiceDraft));
+  const selected = new Set(newFiles.map(file => file._voiceDraft).filter(Boolean));
+  const status = $('#recDraftStatus');
+  if (status) { status.hidden = !selected.size; status.textContent = selected.size ? 'Голосовые черновики сохранены на устройстве. Нажмите «Сохранить», чтобы прикрепить их к задаче.' : ''; }
   const saved = new Set(allBoardTasks().flatMap(task => task.files.map(file => file.id)));
   for (const draft of event.items) {
     if (!voiceDraftId.test(draft.draft)) continue;
@@ -5331,6 +5348,10 @@ function showVoiceDrafts(event) {
     row.append(restore, remove); panel.append(row);
   }
   panel.hidden = !panel.children.length;
+  if (!panel.hidden && status) {
+    status.hidden = false;
+    status.textContent = 'Есть несохранённые голосовые заметки. Восстановите нужные записи выше и сохраните задачу.';
+  }
 }
 function recoverVoiceDraft(draft) {
   if (rec.id || savingTask || !$('#taskModal').classList.contains('open') || !voiceDraftId.test(draft.draft) ||
@@ -5357,6 +5378,7 @@ function voicePanel() {
   $('#recPause').textContent = rec.paused ? 'Продолжить' : 'Пауза';
   $('#recStop').disabled = rec.starting || rec.finishing;
   $('#recStop').textContent = rec.ready && !rec.finishing ? 'Повторить' : rec.finishing ? 'Сохранение…' : 'Готово';
+  for (const selector of ['#recInput','#recProfile']) { const control = $(selector); if (control) control.disabled = !!rec.id; }
 }
 function voiceReset(ok) {
   voiceResolve(ok);
@@ -5379,7 +5401,11 @@ function recStart(resultId = '') {
   $('#recLevels').replaceChildren();
   voicePanel();
   if (resultId) $('#recPanel').scrollIntoView({ block: 'nearest' });
-  if (!voiceCommand(id, 'start', { board: state.activeBoardId, task: editingTaskId || '', result: resultId })) {
+  const sourceStatus = $('#recSourceStatus');
+  if (sourceStatus) { sourceStatus.hidden = false; sourceStatus.textContent = 'Подключение микрофона…'; }
+  const input = $('#recInput')?.value || 'auto';
+  const profile = $('#recProfile')?.value || 'standard';
+  if (!voiceCommand(id, 'start', { board: state.activeBoardId, task: editingTaskId || '', result: resultId, input, profile })) {
     voiceReset(false); showToast('Не удалось запустить диктофон Android');
   }
 }
@@ -5445,6 +5471,7 @@ async function receiveVoiceFile(id) {
     voiceReset(true);
     if (resultId && typeof renderTaskResults === 'function') renderTaskResults();
     renderFiles(); refreshVoiceDrafts();
+    showToast('Запись сохранена как черновик. Сохраните задачу, чтобы прикрепить её.', null, null, 4500);
   } catch (error) {
     if (!voiceStillInEditor(id)) return;
     rec.finishing = false;
@@ -5462,6 +5489,15 @@ window.kanbanVoiceNativeResult = function(payload) {
   switch (event.type) {
     case 'started':
       rec.starting = false; rec.active = true; voicePanel(); break;
+    case 'input': {
+      const status = $('#recSourceStatus');
+      if (status) {
+        status.hidden = false;
+        status.textContent = 'Микрофон: ' + event.device + ' · ' + event.source + (event.mismatch ? ' · выбранный источник недоступен, проверьте подключение' : '');
+      }
+      if (event.mismatch) showToast('Android использует другой микрофон. Проверьте источник записи.', null, null, 5000);
+      break;
+    }
     case 'paused':
     case 'resumed':
       rec.paused = event.type === 'paused';
@@ -5484,7 +5520,7 @@ window.kanbanVoiceNativeResult = function(payload) {
     case 'cancelled':
       voiceReset(false); break;
     case 'error':
-      voiceReset(false); showToast(event.message || 'Ошибка диктофона Android', null, null, 7000); break;
+      voiceReset(false); refreshVoiceDrafts(); showToast(event.message || 'Ошибка диктофона Android', null, null, 7000); break;
   }
 };
 

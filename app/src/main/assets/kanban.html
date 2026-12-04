@@ -161,6 +161,8 @@
     </div>
     <div class="modal-body">
       <input type="hidden" id="taskId"><input type="hidden" id="taskColumnId">
+      <div id="recDrafts" class="audio-list" aria-live="polite" hidden></div>
+      <div id="recDraftStatus" role="status" class="label" hidden></div>
       <div class="field">
         <label class="label" for="taskTitle">Название *</label>
         <input type="text" id="taskTitle" maxlength="200" placeholder="Что нужно сделать?">
@@ -218,7 +220,11 @@
         <div class="audio-list" id="audioList"></div>
         <div class="rec-panel" id="recPanel" hidden><span class="rec-dot"></span><span class="rec-time" id="recTime">0:00</span><div class="rec-levels" id="recLevels"></div><button type="button" class="btn btn-secondary btn-small" id="recPause">Пауза</button><button type="button" class="btn btn-secondary btn-small" id="recCancel">Отмена</button><button type="button" class="btn btn-small" id="recStop">Готово</button></div>
         <button type="button" class="add-btn-dashed" id="recStartBtn">🎙 Записать аудиозаметку</button>
-        <div id="recDrafts" class="audio-list" hidden></div>
+        <label class="label" for="recInput">Микрофон</label>
+        <select id="recInput" class="select"><option value="auto">Автоматически</option><option value="phone">Телефон</option><option value="headset">Гарнитура</option></select>
+        <label class="label" for="recProfile">Режим записи</label>
+        <select id="recProfile" class="select"><option value="standard">Обычный (MIC)</option><option value="raw">Без обработки</option></select>
+        <div id="recSourceStatus" role="status" class="label" hidden></div>
       </div>
       <div class="field">
         <label class="label" for="taskFile">Файлы (до 50 МБ каждый)</label>

@@ -66,7 +66,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var voiceRecorder: KanbanVoiceRecorder
     private var nativeMedia: KanbanMediaTransfer? = null
     private var gallery: KanbanGallery? = null
-    private var pendingVoicePermission: Pair<String, KanbanVoiceDrafts.Owner>? = null
+    private data class VoiceRequest(val session: String, val owner: KanbanVoiceDrafts.Owner, val options: KanbanVoiceInput.Options)
+    private var pendingVoicePermission: VoiceRequest? = null
     private var voicePermissionInFlight = false
     private var pendingReminder: JSONObject? = null
     private var kanbanLoaded = false
@@ -234,10 +235,10 @@ class MainActivity : ComponentActivity() {
         val request = pendingVoicePermission
         pendingVoicePermission = null
         if (request != null) {
-            val (session, owner) = request
+            val (session, owner, options) = request
             if (granted && webView.url == kanbanUrl &&
                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
-                voiceRecorder.start(session, owner)
+                voiceRecorder.start(session, owner, options)
             } else {
                 voiceEvent(JSONObject().put("id", session).put("type", "error")
                     .put("message", "Нет доступа к микрофону. Проверьте разрешения Comrade"))
@@ -256,6 +257,10 @@ class MainActivity : ComponentActivity() {
                     voiceEvent(JSONObject().put("id", session).put("type", "error").put("message", "Контекст записи недоступен"))
                     return
                 }
+                val options = runCatching { KanbanVoiceInput.Options.from(data) }.getOrElse {
+                    voiceEvent(JSONObject().put("id", session).put("type", "error").put("message", "Некорректный источник записи"))
+                    return
+                }
                 if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
                     voiceEvent(JSONObject().put("id", session).put("type", "error")
                         .put("message", "Откройте Comrade для записи"))
@@ -264,9 +269,9 @@ class MainActivity : ComponentActivity() {
                         .put("message", "Запрос микрофона уже открыт"))
                 } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED) {
-                    voiceRecorder.start(session, owner)
+                    voiceRecorder.start(session, owner, options)
                 } else {
-                    pendingVoicePermission = session to owner
+                    pendingVoicePermission = VoiceRequest(session, owner, options)
                     voicePermissionInFlight = true
                     try { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
                     catch (_: Exception) {
@@ -278,10 +283,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             "cancel", "leave" -> {
-                if (pendingVoicePermission?.first == session) pendingVoicePermission = null
+                if (pendingVoicePermission?.session == session) pendingVoicePermission = null
                 voiceRecorder.command(session, action)
             }
-            "pause", "resume", "stop", "ack", "list", "recover", "remove-draft" ->
+            "pause", "resume", "stop", "ack", "list", "recover", "remove-draft", "resume-ui" ->
                 voiceRecorder.command(session, action, data.optString("draft"))
         }
     }

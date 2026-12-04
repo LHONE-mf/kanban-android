@@ -1,7 +1,6 @@
 package com.kanban.offline
 
 import android.content.Context
-import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
@@ -21,6 +20,7 @@ internal class KanbanVoiceRecorder(
 ) {
     private val directory = File(context.cacheDir, "voice-capture").apply { mkdirs() }
     private val drafts = KanbanVoiceDrafts(File(context.noBackupFilesDir, "voice-drafts"))
+    private val input = KanbanVoiceInput(context)
     private val thread = HandlerThread("ComradeVoice").apply { start() }
     private val worker = Handler(thread.looper)
     private val main = Handler(Looper.getMainLooper())
@@ -60,6 +60,7 @@ internal class KanbanVoiceRecorder(
             val amplitude = if (paused) 0 else runCatching { current.maxAmplitude }.getOrDefault(0)
             if (!paused) amplitudes.add(amplitude.coerceIn(0, 32767))
             send(session, "level", JSONObject().put("ms", ms).put("level", amplitude / 32768.0))
+            input.report(current)?.let { send(session, "input", it) }
             worker.postDelayed(this, 200)
         }
     }
@@ -67,7 +68,7 @@ internal class KanbanVoiceRecorder(
     private fun newRecorder(): MediaRecorder =
         if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else MediaRecorder()
 
-    fun start(session: String, sourceOwner: KanbanVoiceDrafts.Owner) = enqueue {
+    fun start(session: String, sourceOwner: KanbanVoiceDrafts.Owner, options: KanbanVoiceInput.Options) = enqueue {
         if (id != null || ready != null) {
             send(session, "error", JSONObject().put("message", "Предыдущая запись ещё не завершена"))
             return@enqueue
@@ -79,15 +80,11 @@ internal class KanbanVoiceRecorder(
         id = session
         owner = sourceOwner
         try {
-            // Raw source where supported; VOICE_RECOGNITION avoids communication processing.
-            val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val raw = audio.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-            val source = if (raw) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION
             val target = File.createTempFile("capture-", ".m4a", directory)
             file = target
             val capture = newRecorder()
             recorder = capture
-            capture.setAudioSource(source)
+            input.configure(capture, options)
             capture.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             capture.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             capture.setAudioChannels(1)
@@ -105,7 +102,8 @@ internal class KanbanVoiceRecorder(
             paused = false
             send(session, "started")
             worker.post(tick)
-        } catch (_: Exception) { fail(session, "Не удалось начать запись на Android") }
+        } catch (error: KanbanVoiceInput.Unavailable) { fail(session, error.message ?: "Микрофон недоступен") }
+        catch (_: Exception) { fail(session, "Не удалось начать запись на Android") }
     }
 
     fun command(session: String, action: String, draft: String = "") = enqueue {
@@ -122,6 +120,12 @@ internal class KanbanVoiceRecorder(
             val selected = drafts.open(draft)
             if (id == null && ready == null && selected != null) publishReady(session, selected)
             else send(session, "error", JSONObject().put("message", "Черновик записи недоступен"))
+            return@enqueue
+        }
+        if (action == "resume-ui") {
+            ready?.takeIf { it.id == session }?.let {
+                send(session, "ready", JSONObject(it.draft.metadata.toString()).put("token", it.token))
+            }
             return@enqueue
         }
         if (action == "ack") {
@@ -195,6 +199,7 @@ internal class KanbanVoiceRecorder(
     private fun reset(delete: Boolean) {
         worker.removeCallbacks(tick)
         runCatching { recorder?.release() }
+        input.release()
         recorder = null
         if (delete) file?.delete()
         file = null

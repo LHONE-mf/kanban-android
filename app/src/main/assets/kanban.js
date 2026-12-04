@@ -2315,7 +2315,7 @@ function addTaskResult() {
 }
 function setPriorityChips(priority) {
   editingPriority = priority;
-  $('#priorityChips .chip').forEach(chip => chip.classList.toggle('active', chip.dataset.priority === priority));
+  $$('#priorityChips .chip').forEach(chip => chip.classList.toggle('active', chip.dataset.priority === priority));
 }
 function renderChecklistUI() {
   const container = $('#checklistItems');
@@ -2343,7 +2343,7 @@ function renderChecklistUI() {
 function addChecklistItem() {
   tempChecklist.push({ id: 'cl_' + generateId(), text: '', checked: false });
   renderChecklistUI();
-  const inputs = $('#checklistItems input[type=text]');
+  const inputs = $$('#checklistItems input[type=text]');
   if (inputs.length) inputs[inputs.length - 1].focus();
 }
 
